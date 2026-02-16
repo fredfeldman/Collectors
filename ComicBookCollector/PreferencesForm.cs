@@ -5,11 +5,15 @@ namespace ComicBookCollector
     public partial class PreferencesForm : Form
     {
         private AppSettings _settings;
+        private GlobalAppSettings _globalSettings;
+        private string _libraryId;
 
-        public PreferencesForm(AppSettings settings)
+        public PreferencesForm(AppSettings settings, string libraryId)
         {
             InitializeComponent();
             _settings = settings;
+            _globalSettings = GlobalAppSettings.Load();
+            _libraryId = libraryId;
             LoadSettings();
         }
 
@@ -17,7 +21,7 @@ namespace ComicBookCollector
         {
             txtLibraryFolder.Text = _settings.LibraryFolder;
             chkLockFolder.Checked = _settings.IsLibraryFolderLocked;
-            txtApiKey.Text = _settings.ComicVineApiKey;
+            txtApiKey.Text = _globalSettings.ComicVineApiKey;
             UpdateLockState();
         }
 
@@ -78,10 +82,14 @@ namespace ComicBookCollector
                 }
             }
 
+            // Save library-specific settings
             _settings.LibraryFolder = txtLibraryFolder.Text;
             _settings.IsLibraryFolderLocked = chkLockFolder.Checked;
-            _settings.ComicVineApiKey = txtApiKey.Text.Trim();
             _settings.Save();
+
+            // Save global settings (ComicVine API key is shared across all libraries)
+            _globalSettings.ComicVineApiKey = txtApiKey.Text.Trim();
+            _globalSettings.Save();
 
             DialogResult = DialogResult.OK;
             Close();

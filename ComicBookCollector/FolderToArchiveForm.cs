@@ -234,6 +234,20 @@ namespace ComicBookCollector
 
                     // Try to extract cover image
                     await ExtractCoverImageAsync(CreatedArchivePath);
+
+                    // Compute file hash for duplicate detection
+                    try
+                    {
+                        var fileInfo = new FileInfo(CreatedArchivePath);
+                        CreatedComicBook.FileSize = fileInfo.Length;
+                        CreatedComicBook.FileHash = await FileHashService.ComputeFileHashAsync(CreatedArchivePath);
+                        DebugLogger.Log($"Computed hash for created archive: {CreatedComicBook.FileHash}");
+                    }
+                    catch (Exception ex)
+                    {
+                        DebugLogger.LogException("Computing hash for created archive", ex);
+                        // Non-fatal, continue without hash
+                    }
                 }
 
                 MessageBox.Show(

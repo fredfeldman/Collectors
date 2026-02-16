@@ -30,6 +30,9 @@
         private TreeView treeViewFolders;
         private ListView listViewDetails;
         private ContextMenuStrip treeViewContextMenu;
+        private StatusStrip statusStrip;
+        private ToolStripStatusLabel statusLabel;
+        private ToolStripStatusLabel versionLabel;
 
         #region Windows Form Designer generated code
 
@@ -61,6 +64,9 @@
             splitContainer = new SplitContainer();
             treeViewFolders = new TreeView();
             listViewDetails = new ListView();
+            statusStrip = new StatusStrip();
+            statusLabel = new ToolStripStatusLabel();
+            versionLabel = new ToolStripStatusLabel();
             menuStrip.SuspendLayout();
             topPanel.SuspendLayout();
             filterPanel.SuspendLayout();
@@ -275,7 +281,7 @@
             tabControl.Location = new Point(0, 140);
             tabControl.Name = "tabControl";
             tabControl.SelectedIndex = 0;
-            tabControl.Size = new Size(1600, 660);
+            tabControl.Size = new Size(1600, 636);
             tabControl.TabIndex = 2;
             // 
             // tabDocuments
@@ -355,6 +361,31 @@
             listViewDetails.View = View.Details;
             listViewDetails.DoubleClick += listViewDetails_DoubleClick;
             // 
+            // statusStrip
+            // 
+            statusStrip.ImageScalingSize = new Size(24, 24);
+            statusStrip.Items.AddRange(new ToolStripItem[] { statusLabel, versionLabel });
+            statusStrip.Location = new Point(0, 776);
+            statusStrip.Name = "statusStrip";
+            statusStrip.Size = new Size(1600, 26);
+            statusStrip.TabIndex = 3;
+            statusStrip.Text = "statusStrip1";
+            statusStrip.Dock = DockStyle.Bottom;
+            // 
+            // statusLabel
+            // 
+            statusLabel.Name = "statusLabel";
+            statusLabel.Size = new Size(1535, 19);
+            statusLabel.Spring = true;
+            statusLabel.TextAlign = ContentAlignment.MiddleLeft;
+            // 
+            // versionLabel
+            // 
+            versionLabel.Name = "versionLabel";
+            versionLabel.Size = new Size(50, 19);
+            versionLabel.Text = "v1.0.0.0";
+            versionLabel.TextAlign = ContentAlignment.MiddleRight;
+            // 
             // Form1
             // 
             AutoScaleDimensions = new SizeF(10F, 25F);
@@ -364,6 +395,7 @@
             Controls.Add(filterPanel);
             Controls.Add(topPanel);
             Controls.Add(menuStrip);
+            Controls.Add(statusStrip);
             MainMenuStrip = menuStrip;
             Name = "Form1";
             Text = "Document Manager";
@@ -381,6 +413,8 @@
             splitContainer.Panel2.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)splitContainer).EndInit();
             splitContainer.ResumeLayout(false);
+            statusStrip.ResumeLayout(false);
+            statusStrip.PerformLayout();
             ResumeLayout(false);
             PerformLayout();
         }

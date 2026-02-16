@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using System.Reflection;
 
 namespace DocumentManager
 {
@@ -28,6 +29,10 @@ namespace DocumentManager
             LoadFilterOptions();
             LoadDocuments();
             InitializeFolderView();
+
+            // Set assembly version in status bar
+            var version = Assembly.GetExecutingAssembly().GetName().Version;
+            versionLabel.Text = $"v{version?.ToString() ?? "1.0.0.0"}";
         }
 
         private void EnsureSchemaUpdated()

@@ -19,5 +19,16 @@ namespace ComicBookCollector
         public string Writer { get; set; } = string.Empty;
         public string Artist { get; set; } = string.Empty;
         public string CoverDate { get; set; } = string.Empty;
+
+        // Additional ComicVine metadata
+        public string IssueName { get; set; } = string.Empty;
+        public string SeriesName { get; set; } = string.Empty;
+        public int? VolumeId { get; set; }
+        public string Credits { get; set; } = string.Empty; // Stored as JSON for multiple credits
+        public string CoverImageUrl { get; set; } = string.Empty;
+
+        // File hash for duplicate detection (xxHash64)
+        public string FileHash { get; set; } = string.Empty;
+        public long FileSize { get; set; }
     }
 }

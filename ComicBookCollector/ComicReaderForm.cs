@@ -77,110 +77,33 @@ namespace ComicBookCollector
         {
             try
             {
-                if (string.IsNullOrEmpty(_comic.FilePath) || !File.Exists(_comic.FilePath))
+                if (string.IsNullOrEmpty(_comic.FilePath))
                 {
-                    MessageBox.Show("Comic file not found. The file may have been moved or deleted.", 
-                        "File Not Found", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show("Comic path not specified.", 
+                        "Invalid Path", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     Close();
                     return;
                 }
 
-                using var stream = File.OpenRead(_comic.FilePath);
-                using var archive = ArchiveFactory.Open(stream);
+                // Check if FilePath is a directory (folder-based comic) or file (archive)
+                bool isFolder = Directory.Exists(_comic.FilePath);
+                bool isFile = File.Exists(_comic.FilePath);
 
-                var imageEntries = archive.Entries
-                    .Where(e => !e.IsDirectory && IsImageFile(e.Key ?? string.Empty))
-                    .OrderBy(e => e.Key, new NaturalStringComparer())
-                    .ToList();
-
-                int successCount = 0;
-                int errorCount = 0;
-
-                foreach (var entry in imageEntries)
+                if (!isFolder && !isFile)
                 {
-                    try
-                    {
-                        using var entryStream = entry.OpenEntryStream();
-                        var ms = new MemoryStream();
-                        entryStream.CopyTo(ms);
-                        ms.Position = 0;
-
-                        // Validate the stream has data
-                        if (ms.Length == 0)
-                        {
-                            DebugLogger.Log($"Skipping empty image: {entry.Key}");
-                            errorCount++;
-                            ms.Dispose();
-                            continue;
-                        }
-
-                        // Try to create the image with error handling
-                        try
-                        {
-                            var loadedImage = LoadImageFromStream(ms, entry.Key ?? "unknown");
-
-                            if (loadedImage == null)
-                            {
-                                DebugLogger.Log($"Failed to load image: {entry.Key}");
-                                errorCount++;
-                                ms.Dispose();
-                                continue;
-                            }
-
-                            // Validate the image has valid dimensions
-                            if (loadedImage.Width <= 0 || loadedImage.Height <= 0)
-                            {
-                                DebugLogger.Log($"Skipping invalid dimensions image: {entry.Key}");
-                                loadedImage.Dispose();
-                                errorCount++;
-                                ms.Dispose();
-                                continue;
-                            }
-
-                            _loadedImages.Add(loadedImage);
-                            successCount++;
-                        }
-                        catch (ArgumentException ex)
-                        {
-                            DebugLogger.LogException($"Invalid image format in {entry.Key}", ex);
-                            errorCount++;
-                        }
-                        finally
-                        {
-                            ms.Dispose();
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        DebugLogger.LogException($"Error loading image {entry.Key}", ex);
-                        errorCount++;
-                    }
+                    MessageBox.Show("Comic file or folder not found. It may have been moved or deleted.", 
+                        "Not Found", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    Close();
+                    return;
                 }
 
-                if (_loadedImages.Count > 0)
+                if (isFolder)
                 {
-                    DisplayPage(0);
-
-                    if (errorCount > 0)
-                    {
-                        MessageBox.Show(
-                            $"Comic loaded with {successCount} page(s).\n\n" +
-                            $"Warning: {errorCount} image(s) could not be loaded (corrupted or invalid format).",
-                            "Comic Loaded with Warnings",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Warning);
-                    }
+                    LoadPagesFromFolder();
                 }
                 else
                 {
-                    MessageBox.Show(
-                        imageEntries.Count > 0 
-                            ? "All images in the comic file are corrupted or in an unsupported format." 
-                            : "No images found in the comic file.", 
-                        "No Valid Images", 
-                        MessageBoxButtons.OK, 
-                        MessageBoxIcon.Error);
-                    Close();
+                    LoadPagesFromArchive();
                 }
             }
             catch (Exception ex)
@@ -188,6 +111,226 @@ namespace ComicBookCollector
                 MessageBox.Show($"Error loading comic: {ex.Message}", 
                     "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Close();
+            }
+        }
+
+        private void LoadPagesFromFolder()
+        {
+            DebugLogger.Log($"Loading pages from folder: {_comic.FilePath}");
+
+            // Get all image files from the folder
+            var imageFiles = Directory.GetFiles(_comic.FilePath, "*.*", SearchOption.TopDirectoryOnly)
+                .Where(f => IsImageFile(Path.GetFileName(f)))
+                .OrderBy(f => f, new NaturalStringComparer())
+                .ToList();
+
+            int successCount = 0;
+            int errorCount = 0;
+
+            foreach (var imagePath in imageFiles)
+            {
+                try
+                {
+                    var loadedImage = LoadImageFromFile(imagePath);
+
+                    if (loadedImage == null)
+                    {
+                        DebugLogger.Log($"Failed to load image: {Path.GetFileName(imagePath)}");
+                        errorCount++;
+                        continue;
+                    }
+
+                    // Validate the image has valid dimensions
+                    if (loadedImage.Width <= 0 || loadedImage.Height <= 0)
+                    {
+                        DebugLogger.Log($"Skipping invalid dimensions image: {Path.GetFileName(imagePath)}");
+                        loadedImage.Dispose();
+                        errorCount++;
+                        continue;
+                    }
+
+                    _loadedImages.Add(loadedImage);
+                    successCount++;
+                }
+                catch (Exception ex)
+                {
+                    DebugLogger.LogException($"Error loading image {Path.GetFileName(imagePath)}", ex);
+                    errorCount++;
+                }
+            }
+
+            if (_loadedImages.Count > 0)
+            {
+                DisplayPage(0);
+
+                if (errorCount > 0)
+                {
+                    MessageBox.Show(
+                        $"Comic loaded with {successCount} page(s).\n\n" +
+                        $"Warning: {errorCount} image(s) could not be loaded (corrupted or invalid format).",
+                        "Comic Loaded with Warnings",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+            }
+            else
+            {
+                MessageBox.Show(
+                    imageFiles.Count > 0 
+                        ? "All images in the folder are corrupted or in an unsupported format." 
+                        : "No images found in the folder.", 
+                    "No Valid Images", 
+                    MessageBoxButtons.OK, 
+                    MessageBoxIcon.Error);
+                Close();
+            }
+        }
+
+        private void LoadPagesFromArchive()
+        {
+            DebugLogger.Log($"Loading pages from archive: {_comic.FilePath}");
+
+            using var stream = File.OpenRead(_comic.FilePath);
+            using var archive = ArchiveFactory.Open(stream);
+
+            var imageEntries = archive.Entries
+                .Where(e => !e.IsDirectory && IsImageFile(e.Key ?? string.Empty))
+                .OrderBy(e => e.Key, new NaturalStringComparer())
+                .ToList();
+
+            int successCount = 0;
+            int errorCount = 0;
+
+            foreach (var entry in imageEntries)
+            {
+                try
+                {
+                    using var entryStream = entry.OpenEntryStream();
+                    var ms = new MemoryStream();
+                    entryStream.CopyTo(ms);
+                    ms.Position = 0;
+
+                    // Validate the stream has data
+                    if (ms.Length == 0)
+                    {
+                        DebugLogger.Log($"Skipping empty image: {entry.Key}");
+                        errorCount++;
+                        ms.Dispose();
+                        continue;
+                    }
+
+                    // Try to create the image with error handling
+                    try
+                    {
+                        var loadedImage = LoadImageFromStream(ms, entry.Key ?? "unknown");
+
+                        if (loadedImage == null)
+                        {
+                            DebugLogger.Log($"Failed to load image: {entry.Key}");
+                            errorCount++;
+                            ms.Dispose();
+                            continue;
+                        }
+
+                        // Validate the image has valid dimensions
+                        if (loadedImage.Width <= 0 || loadedImage.Height <= 0)
+                        {
+                            DebugLogger.Log($"Skipping invalid dimensions image: {entry.Key}");
+                            loadedImage.Dispose();
+                            errorCount++;
+                            ms.Dispose();
+                            continue;
+                        }
+
+                        _loadedImages.Add(loadedImage);
+                        successCount++;
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        DebugLogger.LogException($"Invalid image format in {entry.Key}", ex);
+                        errorCount++;
+                    }
+                    finally
+                    {
+                        ms.Dispose();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DebugLogger.LogException($"Error loading image {entry.Key}", ex);
+                    errorCount++;
+                }
+            }
+
+            if (_loadedImages.Count > 0)
+            {
+                DisplayPage(0);
+
+                if (errorCount > 0)
+                {
+                    MessageBox.Show(
+                        $"Comic loaded with {successCount} page(s).\n\n" +
+                        $"Warning: {errorCount} image(s) could not be loaded (corrupted or invalid format).",
+                        "Comic Loaded with Warnings",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+            }
+            else
+            {
+                MessageBox.Show(
+                    imageEntries.Count > 0 
+                        ? "All images in the comic file are corrupted or in an unsupported format." 
+                        : "No images found in the comic file.", 
+                    "No Valid Images", 
+                    MessageBoxButtons.OK, 
+                    MessageBoxIcon.Error);
+                Close();
+            }
+        }
+
+        private Image? LoadImageFromFile(string filePath)
+        {
+            try
+            {
+                string ext = Path.GetExtension(filePath).ToLower();
+
+                if (ext == ".webp")
+                {
+                    // Use SkiaSharp for WebP
+                    using var skBitmap = SKBitmap.Decode(filePath);
+                    if (skBitmap == null)
+                    {
+                        DebugLogger.Log($"SkiaSharp failed to decode WebP: {filePath}");
+                        return null;
+                    }
+
+                    // Convert SKBitmap to System.Drawing.Bitmap
+                    var bitmap = new Bitmap(skBitmap.Width, skBitmap.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    var bmpData = bitmap.LockBits(
+                        new Rectangle(0, 0, bitmap.Width, bitmap.Height),
+                        System.Drawing.Imaging.ImageLockMode.WriteOnly,
+                        bitmap.PixelFormat);
+
+                    IntPtr ptr = skBitmap.GetPixels();
+                    int bytes = skBitmap.Width * skBitmap.Height * 4;
+                    byte[] pixelData = new byte[bytes];
+                    System.Runtime.InteropServices.Marshal.Copy(ptr, pixelData, 0, bytes);
+                    System.Runtime.InteropServices.Marshal.Copy(pixelData, 0, bmpData.Scan0, bytes);
+
+                    bitmap.UnlockBits(bmpData);
+                    return bitmap;
+                }
+                else
+                {
+                    // Use standard Image.FromFile for other formats
+                    return Image.FromFile(filePath);
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.LogException($"Error loading image file {filePath}", ex);
+                return null;
             }
         }
 

@@ -30,11 +30,19 @@
         private Button btnClearFilters;
         private MenuStrip menuStrip;
         private ToolStripMenuItem fileToolStripMenuItem;
+        private ToolStripMenuItem switchLibraryToolStripMenuItem;
         private ToolStripMenuItem preferencesToolStripMenuItem;
         private ToolStripMenuItem exitToolStripMenuItem;
         private ToolStripMenuItem viewDebugLogToolStripMenuItem;
         private ToolStripMenuItem toolsToolStripMenuItem;
         private ToolStripMenuItem validateComicsToolStripMenuItem;
+        private ToolStripMenuItem viewPerformanceProfileToolStripMenuItem;
+        private ToolStripMenuItem maintenanceToolStripMenuItem;
+        private ToolStripMenuItem clearDatabaseToolStripMenuItem;
+        private ToolStripMenuItem optimizeDatabaseToolStripMenuItem;
+        private ToolStripMenuItem clearCacheToolStripMenuItem;
+        private ToolStripMenuItem rebuildCacheToolStripMenuItem;
+        private ToolStripMenuItem updateFileHashesToolStripMenuItem;
         private Button btnViewMode;
         private Button btnBackToSeries;
         private Label lblCurrentView;
@@ -42,6 +50,14 @@
         private Button btnBulkEdit;
         private Button btnCancelSelection;
         private Label lblSelectionCount;
+        private StatusStrip statusStrip;
+        private ToolStripStatusLabel statusLabel;
+        private ToolStripStatusLabel versionLabel;
+        private Button btnFirstPage;
+        private Button btnPrevPage;
+        private Button btnNextPage;
+        private Button btnLastPage;
+        private Label lblPageInfo;
 
         /// <summary>
         ///  Clean up any resources being used.
@@ -66,11 +82,19 @@
         {
             menuStrip = new MenuStrip();
             fileToolStripMenuItem = new ToolStripMenuItem();
+            switchLibraryToolStripMenuItem = new ToolStripMenuItem();
             preferencesToolStripMenuItem = new ToolStripMenuItem();
             viewDebugLogToolStripMenuItem = new ToolStripMenuItem();
             exitToolStripMenuItem = new ToolStripMenuItem();
             toolsToolStripMenuItem = new ToolStripMenuItem();
             validateComicsToolStripMenuItem = new ToolStripMenuItem();
+            viewPerformanceProfileToolStripMenuItem = new ToolStripMenuItem();
+            maintenanceToolStripMenuItem = new ToolStripMenuItem();
+            clearDatabaseToolStripMenuItem = new ToolStripMenuItem();
+            optimizeDatabaseToolStripMenuItem = new ToolStripMenuItem();
+            clearCacheToolStripMenuItem = new ToolStripMenuItem();
+            rebuildCacheToolStripMenuItem = new ToolStripMenuItem();
+            updateFileHashesToolStripMenuItem = new ToolStripMenuItem();
             topPanel = new Panel();
             lblTitle = new Label();
             btnImport = new Button();
@@ -100,6 +124,14 @@
             lblZoom = new Label();
             trackBarZoom = new TrackBar();
             flowLayoutPanel = new FlowLayoutPanel();
+            statusStrip = new StatusStrip();
+            statusLabel = new ToolStripStatusLabel();
+            versionLabel = new ToolStripStatusLabel();
+            btnFirstPage = new Button();
+            btnPrevPage = new Button();
+            btnNextPage = new Button();
+            btnLastPage = new Button();
+            lblPageInfo = new Label();
             menuStrip.SuspendLayout();
             topPanel.SuspendLayout();
             filterPanel.SuspendLayout();
@@ -109,7 +141,7 @@
             // menuStrip
             // 
             menuStrip.ImageScalingSize = new Size(24, 24);
-            menuStrip.Items.AddRange(new ToolStripItem[] { fileToolStripMenuItem, toolsToolStripMenuItem });
+            menuStrip.Items.AddRange(new ToolStripItem[] { fileToolStripMenuItem, toolsToolStripMenuItem, maintenanceToolStripMenuItem });
             menuStrip.Location = new Point(0, 0);
             menuStrip.Name = "menuStrip";
             menuStrip.Size = new Size(2018, 33);
@@ -118,10 +150,17 @@
             // 
             // fileToolStripMenuItem
             // 
-            fileToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { preferencesToolStripMenuItem, viewDebugLogToolStripMenuItem, exitToolStripMenuItem });
+            fileToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { switchLibraryToolStripMenuItem, preferencesToolStripMenuItem, viewDebugLogToolStripMenuItem, exitToolStripMenuItem });
             fileToolStripMenuItem.Name = "fileToolStripMenuItem";
             fileToolStripMenuItem.Size = new Size(54, 29);
             fileToolStripMenuItem.Text = "File";
+            // 
+            // switchLibraryToolStripMenuItem
+            // 
+            switchLibraryToolStripMenuItem.Name = "switchLibraryToolStripMenuItem";
+            switchLibraryToolStripMenuItem.Size = new Size(201, 34);
+            switchLibraryToolStripMenuItem.Text = "Switch Library...";
+            switchLibraryToolStripMenuItem.Click += switchLibraryToolStripMenuItem_Click;
             // 
             // preferencesToolStripMenuItem
             // 
@@ -146,7 +185,7 @@
             // 
             // toolsToolStripMenuItem
             // 
-            toolsToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { validateComicsToolStripMenuItem });
+            toolsToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { validateComicsToolStripMenuItem, viewPerformanceProfileToolStripMenuItem });
             toolsToolStripMenuItem.Name = "toolsToolStripMenuItem";
             toolsToolStripMenuItem.Size = new Size(69, 29);
             toolsToolStripMenuItem.Text = "Tools";
@@ -157,6 +196,55 @@
             validateComicsToolStripMenuItem.Size = new Size(250, 34);
             validateComicsToolStripMenuItem.Text = "Validate Comic Files...";
             validateComicsToolStripMenuItem.Click += validateComicsToolStripMenuItem_Click;
+            // 
+            // viewPerformanceProfileToolStripMenuItem
+            // 
+            viewPerformanceProfileToolStripMenuItem.Name = "viewPerformanceProfileToolStripMenuItem";
+            viewPerformanceProfileToolStripMenuItem.Size = new Size(250, 34);
+            viewPerformanceProfileToolStripMenuItem.Text = "Performance Profile...";
+            viewPerformanceProfileToolStripMenuItem.Click += viewPerformanceProfileToolStripMenuItem_Click;
+            // 
+            // maintenanceToolStripMenuItem
+            // 
+            maintenanceToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { clearDatabaseToolStripMenuItem, optimizeDatabaseToolStripMenuItem, clearCacheToolStripMenuItem, rebuildCacheToolStripMenuItem, updateFileHashesToolStripMenuItem });
+            maintenanceToolStripMenuItem.Name = "maintenanceToolStripMenuItem";
+            maintenanceToolStripMenuItem.Size = new Size(125, 29);
+            maintenanceToolStripMenuItem.Text = "Maintenance";
+            // 
+            // clearDatabaseToolStripMenuItem
+            // 
+            clearDatabaseToolStripMenuItem.Name = "clearDatabaseToolStripMenuItem";
+            clearDatabaseToolStripMenuItem.Size = new Size(250, 34);
+            clearDatabaseToolStripMenuItem.Text = "Clear Database...";
+            clearDatabaseToolStripMenuItem.Click += clearDatabaseToolStripMenuItem_Click;
+            // 
+            // optimizeDatabaseToolStripMenuItem
+            // 
+            optimizeDatabaseToolStripMenuItem.Name = "optimizeDatabaseToolStripMenuItem";
+            optimizeDatabaseToolStripMenuItem.Size = new Size(250, 34);
+            optimizeDatabaseToolStripMenuItem.Text = "Optimize Database...";
+            optimizeDatabaseToolStripMenuItem.Click += optimizeDatabaseToolStripMenuItem_Click;
+            // 
+            // clearCacheToolStripMenuItem
+            // 
+            clearCacheToolStripMenuItem.Name = "clearCacheToolStripMenuItem";
+            clearCacheToolStripMenuItem.Size = new Size(250, 34);
+            clearCacheToolStripMenuItem.Text = "Clear Cache...";
+            clearCacheToolStripMenuItem.Click += clearCacheToolStripMenuItem_Click;
+            // 
+            // rebuildCacheToolStripMenuItem
+            // 
+            rebuildCacheToolStripMenuItem.Name = "rebuildCacheToolStripMenuItem";
+            rebuildCacheToolStripMenuItem.Size = new Size(250, 34);
+            rebuildCacheToolStripMenuItem.Text = "Rebuild Cache...";
+            rebuildCacheToolStripMenuItem.Click += rebuildCacheToolStripMenuItem_Click;
+            // 
+            // updateFileHashesToolStripMenuItem
+            // 
+            updateFileHashesToolStripMenuItem.Name = "updateFileHashesToolStripMenuItem";
+            updateFileHashesToolStripMenuItem.Size = new Size(250, 34);
+            updateFileHashesToolStripMenuItem.Text = "Update File Hashes...";
+            updateFileHashesToolStripMenuItem.Click += updateFileHashesToolStripMenuItem_Click;
             // 
             // topPanel
             // 
@@ -196,7 +284,7 @@
             // btnImport
             // 
             btnImport.Font = new Font("Segoe UI", 10F);
-            btnImport.Location = new Point(790, 20);
+            btnImport.Location = new Point(510, 20);
             btnImport.Name = "btnImport";
             btnImport.Size = new Size(160, 40);
             btnImport.TabIndex = 2;
@@ -207,7 +295,7 @@
             // btnRelink
             // 
             btnRelink.Font = new Font("Segoe UI", 10F);
-            btnRelink.Location = new Point(960, 20);
+            btnRelink.Location = new Point(680, 20);
             btnRelink.Name = "btnRelink";
             btnRelink.Size = new Size(130, 40);
             btnRelink.TabIndex = 3;
@@ -218,7 +306,7 @@
             // btnOrganize
             // 
             btnOrganize.Font = new Font("Segoe UI", 10F);
-            btnOrganize.Location = new Point(1100, 20);
+            btnOrganize.Location = new Point(820, 20);
             btnOrganize.Name = "btnOrganize";
             btnOrganize.Size = new Size(150, 40);
             btnOrganize.TabIndex = 4;
@@ -229,7 +317,7 @@
             // btnCreateArchive
             // 
             btnCreateArchive.Font = new Font("Segoe UI", 10F);
-            btnCreateArchive.Location = new Point(1260, 20);
+            btnCreateArchive.Location = new Point(980, 20);
             btnCreateArchive.Name = "btnCreateArchive";
             btnCreateArchive.Size = new Size(170, 40);
             btnCreateArchive.TabIndex = 5;
@@ -362,6 +450,11 @@
             // 
             filterPanel.BackColor = Color.FromArgb(250, 250, 250);
             filterPanel.BorderStyle = BorderStyle.FixedSingle;
+            filterPanel.Controls.Add(lblPageInfo);
+            filterPanel.Controls.Add(btnLastPage);
+            filterPanel.Controls.Add(btnNextPage);
+            filterPanel.Controls.Add(btnPrevPage);
+            filterPanel.Controls.Add(btnFirstPage);
             filterPanel.Controls.Add(lblFilterPublisher);
             filterPanel.Controls.Add(cmbFilterPublisher);
             filterPanel.Controls.Add(lblFilterYear);
@@ -473,6 +566,60 @@
             trackBarZoom.Value = 100;
             trackBarZoom.Scroll += trackBarZoom_Scroll;
             // 
+            // btnFirstPage
+            // 
+            btnFirstPage.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+            btnFirstPage.Location = new Point(1360, 13);
+            btnFirstPage.Name = "btnFirstPage";
+            btnFirstPage.Size = new Size(50, 35);
+            btnFirstPage.TabIndex = 10;
+            btnFirstPage.Text = "|◄";
+            btnFirstPage.UseVisualStyleBackColor = true;
+            btnFirstPage.Click += btnFirstPage_Click;
+            // 
+            // btnPrevPage
+            // 
+            btnPrevPage.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+            btnPrevPage.Location = new Point(1416, 13);
+            btnPrevPage.Name = "btnPrevPage";
+            btnPrevPage.Size = new Size(50, 35);
+            btnPrevPage.TabIndex = 11;
+            btnPrevPage.Text = "◄";
+            btnPrevPage.UseVisualStyleBackColor = true;
+            btnPrevPage.Click += btnPrevPage_Click;
+            // 
+            // btnNextPage
+            // 
+            btnNextPage.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+            btnNextPage.Location = new Point(1578, 13);
+            btnNextPage.Name = "btnNextPage";
+            btnNextPage.Size = new Size(50, 35);
+            btnNextPage.TabIndex = 12;
+            btnNextPage.Text = "►";
+            btnNextPage.UseVisualStyleBackColor = true;
+            btnNextPage.Click += btnNextPage_Click;
+            // 
+            // btnLastPage
+            // 
+            btnLastPage.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+            btnLastPage.Location = new Point(1634, 13);
+            btnLastPage.Name = "btnLastPage";
+            btnLastPage.Size = new Size(50, 35);
+            btnLastPage.TabIndex = 13;
+            btnLastPage.Text = "►|";
+            btnLastPage.UseVisualStyleBackColor = true;
+            btnLastPage.Click += btnLastPage_Click;
+            // 
+            // lblPageInfo
+            // 
+            lblPageInfo.Font = new Font("Segoe UI", 9F);
+            lblPageInfo.Location = new Point(1472, 18);
+            lblPageInfo.Name = "lblPageInfo";
+            lblPageInfo.Size = new Size(100, 25);
+            lblPageInfo.TabIndex = 14;
+            lblPageInfo.Text = "Page 1 of 1";
+            lblPageInfo.TextAlign = ContentAlignment.MiddleCenter;
+            // 
             // flowLayoutPanel
             // 
             flowLayoutPanel.AutoScroll = true;
@@ -481,8 +628,33 @@
             flowLayoutPanel.Location = new Point(0, 173);
             flowLayoutPanel.Name = "flowLayoutPanel";
             flowLayoutPanel.Padding = new Padding(20);
-            flowLayoutPanel.Size = new Size(2018, 937);
+            flowLayoutPanel.Size = new Size(2018, 911);
             flowLayoutPanel.TabIndex = 4;
+            // 
+            // statusStrip
+            // 
+            statusStrip.ImageScalingSize = new Size(24, 24);
+            statusStrip.Items.AddRange(new ToolStripItem[] { statusLabel, versionLabel });
+            statusStrip.Location = new Point(0, 1084);
+            statusStrip.Name = "statusStrip";
+            statusStrip.Size = new Size(2018, 26);
+            statusStrip.TabIndex = 5;
+            statusStrip.Text = "statusStrip1";
+            statusStrip.Dock = DockStyle.Bottom;
+            // 
+            // statusLabel
+            // 
+            statusLabel.Name = "statusLabel";
+            statusLabel.Size = new Size(1953, 20);
+            statusLabel.Spring = true;
+            statusLabel.TextAlign = ContentAlignment.MiddleLeft;
+            // 
+            // versionLabel
+            // 
+            versionLabel.Name = "versionLabel";
+            versionLabel.Size = new Size(50, 20);
+            versionLabel.Text = "v1.0.0.0";
+            versionLabel.TextAlign = ContentAlignment.MiddleRight;
             // 
             // Form1
             // 
@@ -493,6 +665,7 @@
             Controls.Add(filterPanel);
             Controls.Add(topPanel);
             Controls.Add(menuStrip);
+            Controls.Add(statusStrip);
             MainMenuStrip = menuStrip;
             Name = "Form1";
             StartPosition = FormStartPosition.CenterScreen;
@@ -504,6 +677,8 @@
             filterPanel.ResumeLayout(false);
             filterPanel.PerformLayout();
             ((System.ComponentModel.ISupportInitialize)trackBarZoom).EndInit();
+            statusStrip.ResumeLayout(false);
+            statusStrip.PerformLayout();
             ResumeLayout(false);
             PerformLayout();
         }

@@ -9,27 +9,71 @@ namespace ComicBookCollector
 
         public void UpdateProgress(string message)
         {
+            // Check if form is disposed or handle not created
+            if (IsDisposed || !IsHandleCreated || Disposing)
+                return;
+
             if (InvokeRequired)
             {
-                Invoke(new Action<string>(UpdateProgress), message);
+                try
+                {
+                    Invoke(new Action<string>(UpdateProgress), message);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Form was disposed while invoke was pending - silently ignore
+                }
+                catch (InvalidOperationException)
+                {
+                    // Handle was destroyed - silently ignore
+                }
                 return;
             }
 
-            txtProgress.AppendText(message + Environment.NewLine);
-            txtProgress.SelectionStart = txtProgress.Text.Length;
-            txtProgress.ScrollToCaret();
+            try
+            {
+                txtProgress.AppendText(message + Environment.NewLine);
+                txtProgress.SelectionStart = txtProgress.Text.Length;
+                txtProgress.ScrollToCaret();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Control was disposed - silently ignore
+            }
         }
 
         public void SetComplete()
         {
+            // Check if form is disposed or handle not created
+            if (IsDisposed || !IsHandleCreated || Disposing)
+                return;
+
             if (InvokeRequired)
             {
-                Invoke(new Action(SetComplete));
+                try
+                {
+                    Invoke(new Action(SetComplete));
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Form was disposed while invoke was pending - silently ignore
+                }
+                catch (InvalidOperationException)
+                {
+                    // Handle was destroyed - silently ignore
+                }
                 return;
             }
 
-            btnClose.Enabled = true;
-            progressBar.Style = ProgressBarStyle.Blocks;
+            try
+            {
+                btnClose.Enabled = true;
+                progressBar.Style = ProgressBarStyle.Blocks;
+            }
+            catch (ObjectDisposedException)
+            {
+                // Control was disposed - silently ignore
+            }
         }
 
         private void btnClose_Click(object sender, EventArgs e)

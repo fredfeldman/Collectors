@@ -1,6 +1,6 @@
 # Collectors Suite
 
-A comprehensive collection management system built with .NET 8 and Windows Forms. This solution contains three powerful desktop applications for organizing and managing digital collections of comic books, magazines, and general documents.
+A comprehensive collection management system built with .NET 8 and Windows Forms. This solution contains three powerful desktop applications for organizing and managing digital collections of comic books, magazines, and general documents. Created with Copilot
 
 ![.NET Version](https://img.shields.io/badge/.NET-8.0-blue)
 ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey)

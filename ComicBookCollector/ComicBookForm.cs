@@ -4,12 +4,14 @@ namespace ComicBookCollector
     {
         private ComicBook? _comicBook;
         private byte[]? _downloadedCoverImage;
+        private readonly string _libraryId;
 
         public ComicBook? ComicBook => _comicBook;
 
-        public ComicBookForm(ComicBook? comicBook = null)
+        public ComicBookForm(string libraryId, ComicBook? comicBook = null)
         {
             InitializeComponent();
+            _libraryId = libraryId;
             _comicBook = comicBook;
 
             if (_comicBook != null)
@@ -82,6 +84,22 @@ namespace ComicBookCollector
             _comicBook.Notes = txtNotes.Text;
             _comicBook.FilePath = txtFilePath.Text;
 
+            // Compute file hash if file path is specified and exists
+            if (!string.IsNullOrWhiteSpace(_comicBook.FilePath) && File.Exists(_comicBook.FilePath))
+            {
+                try
+                {
+                    var fileInfo = new FileInfo(_comicBook.FilePath);
+                    _comicBook.FileSize = fileInfo.Length;
+                    _comicBook.FileHash = FileHashService.ComputeFileHash(_comicBook.FilePath);
+                }
+                catch (Exception ex)
+                {
+                    DebugLogger.LogException("Computing file hash", ex);
+                    // Non-fatal, continue without hash
+                }
+            }
+
             // Handle downloaded Comic Vine cover image
             if (_downloadedCoverImage != null && txtImagePath.Text == "[Downloaded from Comic Vine]")
             {
@@ -121,9 +139,9 @@ namespace ComicBookCollector
 
         private async void btnSearchComicVine_Click(object sender, EventArgs e)
         {
-            var settings = AppSettings.Load();
+            var globalSettings = GlobalAppSettings.Load();
 
-            if (string.IsNullOrWhiteSpace(settings.ComicVineApiKey))
+            if (string.IsNullOrWhiteSpace(globalSettings.ComicVineApiKey))
             {
                 var result = MessageBox.Show(
                     "Comic Vine API key is not configured. Would you like to set it up in Preferences?",
@@ -133,10 +151,24 @@ namespace ComicBookCollector
 
                 if (result == DialogResult.Yes)
                 {
-                    using var prefsForm = new PreferencesForm(settings);
-                    prefsForm.ShowDialog();
+                    var libraryManager = LibraryManager.Load();
+                    var library = libraryManager.Libraries.FirstOrDefault(l => l.Id == _libraryId);
+                    if (library != null)
+                    {
+                        var settings = AppSettings.Load(library);
+                        using var prefsForm = new PreferencesForm(settings, _libraryId);
+                        prefsForm.ShowDialog();
+
+                        // Reload global settings after preferences dialog
+                        globalSettings = GlobalAppSettings.Load();
+                    }
                 }
-                return;
+
+                // Check again after preferences dialog
+                if (string.IsNullOrWhiteSpace(globalSettings.ComicVineApiKey))
+                {
+                    return;
+                }
             }
 
             // Prepare search query from current fields
@@ -146,7 +178,7 @@ namespace ComicBookCollector
                 searchQuery += $" {numIssueNumber.Value}";
             }
 
-            using var searchForm = new ComicVineSearchForm(settings.ComicVineApiKey, searchQuery);
+            using var searchForm = new ComicVineSearchForm(globalSettings.ComicVineApiKey, searchQuery);
             if (searchForm.ShowDialog() == DialogResult.OK && searchForm.SelectedIssue != null)
             {
                 await PopulateFromComicVineIssueAsync(searchForm.SelectedIssue);
@@ -262,8 +294,8 @@ namespace ComicBookCollector
                 {
                     try
                     {
-                        var settings = AppSettings.Load();
-                        var service = new ComicVineService(settings.ComicVineApiKey);
+                        var globalSettings = GlobalAppSettings.Load();
+                        var service = new ComicVineService(globalSettings.ComicVineApiKey);
 
                         _downloadedCoverImage = await service.DownloadCoverImageAsync(issue.Image.MediumUrl);
 

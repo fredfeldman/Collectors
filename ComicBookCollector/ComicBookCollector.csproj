@@ -16,6 +16,7 @@
     </PackageReference>
     <PackageReference Include="SharpCompress" Version="0.32.2" />
     <PackageReference Include="SkiaSharp" Version="2.88.8" />
+    <PackageReference Include="System.IO.Hashing" Version="8.0.0" />
   </ItemGroup>
 
 </Project>
