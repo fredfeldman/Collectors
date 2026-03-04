@@ -1,189 +1,582 @@
-# Document Manager
+# 📚 Document Manager
 
-A Windows Forms application for managing document collections with support for multiple file types and integrated viewing capabilities.
+A powerful, modern Windows desktop application for organizing, managing, and viewing your document collection. Built with .NET 8 and Windows Forms, Document Manager helps you keep track of PDFs, Office documents, images, and more with an intuitive interface and robust features.
 
-## Features
+![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet)
+![C#](https://img.shields.io/badge/C%23-12.0-239120?logo=csharp)
+![Windows Forms](https://img.shields.io/badge/Windows%20Forms-WinForms-0078D4?logo=windows)
+![License](https://img.shields.io/badge/license-MIT-blue)
 
-- **Multi-File Type Support**: Manage PDFs, text files, RTF documents, Microsoft Office files, and images
-- **Document Library Management**: Add, edit, and delete documents with rich metadata
-- **Default Categories**: 27+ pre-defined categories (Product Manual, Technical Data, Screen Captures, etc.)
-- **Preferences Dialog**: Configure library folder, thumbnail cache, and debug settings
-- **Universal Viewer**: View documents directly within the application
-  - **PDF Viewer**: Page navigation, zoom controls, keyboard shortcuts
-  - **Text Viewer**: Plain text display with syntax preservation
-  - **RTF Viewer**: Rich text with formatting support
-  - **Image Viewer**: Zoom and fit-to-window capabilities
-  - **Office Files**: Opens in default application (Word, Excel, PowerPoint)
-- **Smart Thumbnails**: Automatically generate previews for all file types
-- **Search and Filter**: Find documents by title, author, tags, category, or year
-- **File Type Indicators**: Color-coded badges and icons for easy identification
-- **Bulk Import**: Import multiple files from folders at once (Scan Documents)
-- **Thumbnail Zoom**: Adjust the size of document thumbnails (50-200%)
-- **Debug Logging**: Optional verbose logging for troubleshooting
+## ✨ Features
 
-## Supported File Types
+### 📄 Document Management
+- **Add & Edit Documents** - Rich metadata including title, author, category, year, tags, and notes
+- **Smart Import** - Automatically scan folders and import documents with intelligent categorization
+- **Category System** - Organize documents with customizable, color-coded categories
+- **Search & Filter** - Powerful search by title, author, tags with category and year filtering
+- **Thumbnail View** - Visual grid layout with document previews and file type badges
 
-### Documents
-- **PDF** (.pdf) - Full internal viewer
-- **Text** (.txt, .log, .md, .csv) - Internal text viewer
-- **Rich Text** (.rtf) - Internal RTF viewer
+### 📁 Advanced Organization
+- **Folder Browser** - Hierarchical folder view with drag-and-drop support
+- **Category Manager** - Full CRUD operations for categories with colors, sort order, and descriptions
+- **27 Default Categories** - Pre-configured categories for common document types
+- **Custom Categories** - Create unlimited custom categories tailored to your needs
+- **Tags System** - Multi-tag support for flexible document organization
 
-### Microsoft Office
-- **Word** (.doc, .docx, .docm) - Opens in default app
-- **Excel** (.xls, .xlsx, .xlsm) - Opens in default app
-- **PowerPoint** (.ppt, .pptx, .pptm) - Opens in default app
+### 👁️ Document Viewing
+- **Universal Viewer** - View documents directly within the application
+- **PDF Viewer** - Dedicated high-performance PDF viewing with navigation controls
+- **External Viewer** - Open documents in default system applications
+- **Thumbnail Extraction** - Automatic or manual thumbnail generation
+- **Page Count Detection** - Automatic page counting for supported formats
 
-### Images
-- **Images** (.jpg, .png, .gif, .bmp, .tif) - Internal image viewer
+### 🎨 User Interface
+- **Modern Design** - Clean, intuitive interface with professional styling
+- **Zoom Controls** - Adjustable thumbnail sizes (50%-200%)
+- **Tab Interface** - Switch between Documents and Folders views
+- **Status Bar** - Real-time information and version display
+- **Responsive Layout** - Adapts to different screen sizes and resolutions
 
-## Getting Started
+### 🛠️ Technical Features
+- **SQLite Database** - Fast, reliable local storage with Entity Framework Core
+- **File Type Support** - PDF, Word, Excel, PowerPoint, images, text files, and more
+- **Duplicate Detection** - Smart duplicate checking during import
+- **Debug Logging** - Comprehensive logging for troubleshooting
+- **Performance Optimized** - Efficient caching and database indexing
 
-### Prerequisites
+## 📋 Requirements
 
-- .NET 8.0 SDK
-- Windows operating system
+### System Requirements
+- **Operating System**: Windows 10/11 (64-bit)
+- **Framework**: .NET 8.0 Runtime
+- **Memory**: 4 GB RAM minimum (8 GB recommended)
+- **Disk Space**: 100 MB for application + space for documents and cache
+- **Display**: 1024x768 minimum resolution (1920x1080 recommended)
 
-### Building the Application
+### Dependencies
+- .NET 8.0 Desktop Runtime
+- Microsoft.EntityFrameworkCore.Sqlite (7.0+)
+- PDFiumSharp (for PDF viewing)
+- System.Drawing.Common
 
-1. Open the solution in Visual Studio 2022 or later
-2. Build the DocumentManager project
-3. Run the application
+## 🚀 Getting Started
 
-## Usage
+### Installation
 
-### Adding Documents
+1. **Download Release**
+   - Download the latest release from the [Releases](https://github.com/fredfeldman/Collectors/releases) page
+   - Extract the ZIP file to your preferred location
 
-1. Click the **"Add Document"** button in the toolbar
-2. Fill in the document information:
-   - Title (required)
-   - Author
-   - Category (select from 27+ default categories or type your own)
-   - Year
-   - Tags
-   - File path (any supported file type)
-   - Notes
-3. Optionally, click **"Extract Thumbnail"** to automatically generate a preview
-4. Click **"Save"**
+2. **Install .NET Runtime** (if not already installed)
+   - Download from [Microsoft .NET Downloads](https://dotnet.microsoft.com/download/dotnet/8.0)
+   - Install the Desktop Runtime package
 
-#### Default Categories Available
-Select from pre-defined categories like:
-- Product Manual, Technical Data, Screen Captures
-- Presentations, Reports, Contracts, Invoices
-- Research Papers, User Guides, and many more
-- Or type your own custom category
+3. **Launch Application**
+   - Run `DocumentManager.exe`
+   - The application will create necessary folders and database on first run
 
-See [DEFAULT_CATEGORIES_FEATURE.md](DEFAULT_CATEGORIES_FEATURE.md) for the complete list.
+### First Launch
 
-### Viewing Documents
+On first launch, Document Manager will:
+- Create a local database at `%LocalAppData%\DocumentManager\documents.db`
+- Initialize the thumbnail cache at `%LocalAppData%\DocumentManager\Thumbnails`
+- Seed 27 default document categories
+- Open with an empty document collection
 
-- **Double-click** any document thumbnail to open it in the appropriate viewer
-- **Right-click** a document for additional options:
-  - Read Document (opens in integrated viewer)
-  - Open in External Viewer
-  - Edit
-  - Delete
+### Quick Start
 
-### PDF Viewer Controls
+1. **Configure Preferences** (Optional)
+   - Go to **File → Preferences**
+   - Set your document library folder
+   - Enable/disable verbose logging
 
-#### Navigation
-- **Previous/Next buttons**: Navigate between pages
-- **Page number field**: Jump to a specific page
-- **Arrow keys** or **Page Up/Down**: Navigate pages
-- **Home/End**: Jump to first/last page
-- **Mouse wheel**: Scroll through pages
+2. **Import Documents**
+   - Click **Scan Documents** or use **File → Smart Import**
+   - Select a folder containing documents
+   - Documents will be automatically imported with metadata
 
-#### Zoom Controls
-- **🔍+ / 🔍-**: Zoom in/out
-- **Fit Width**: Adjust page to fit window width
-- **Fit Page**: Adjust entire page to fit window
-- **Ctrl + Mouse Wheel**: Zoom in/out
-- **Ctrl + Plus/Minus**: Zoom in/out
-- **Ctrl + 0**: Fit to width
+3. **Organize Documents**
+   - Use **Tools → Category Manager** to customize categories
+   - Edit document metadata by right-clicking and selecting **Edit**
+   - Add tags for flexible organization
 
-### Importing Multiple Documents
+4. **View Documents**
+   - Double-click any document to open in the built-in viewer
+   - Right-click for context menu with additional options
+   - Use zoom controls to adjust thumbnail sizes
 
-1. Click **"Scan Documents"** in the toolbar
-2. Select a folder containing your documents
-3. Choose whether to automatically extract thumbnails
-4. The application will import all supported file types and add them to your library
+## 📖 User Guide
 
-### Search and Filter
+### Adding Documents Manually
 
-- Use the **search box** to find documents by title, author, or tags
-- Filter by **Category** or **Year** using the dropdown menus
-- Click **"Show All"** to clear all filters
+1. Click **Add Document** button
+2. Fill in document information:
+   - **Title** (required)
+   - **Author**
+   - **Category** (select from dropdown or type new)
+   - **Year**
+   - **Tags** (comma-separated)
+   - **File Path** (browse to document)
+   - **Page Count**
+   - **Notes**
+3. Click **Extract Thumbnail** to generate preview (optional)
+4. Click **Save**
 
-### Thumbnail Zoom
+### Smart Import
 
-- Use the **zoom slider** in the filter panel to adjust thumbnail size (50% - 200%)
-- Your zoom preference is saved for future sessions
+Smart Import scans folders and automatically imports documents:
 
-## Data Storage
+1. Click **File → Smart Import** (or **Scan Documents** button)
+2. Select folder to scan
+3. Choose import options:
+   - Scan subdirectories
+   - Category assignment
+   - Duplicate handling
+4. Click **Start Import**
+5. Review results and imported documents
 
-- Database: `%LocalAppData%\DocumentManager\documents.db`
-- Thumbnails: `%LocalAppData%\DocumentManager\Thumbnails`
-- Settings: `%LocalAppData%\DocumentManager\settings.json`
-- Debug Log: `%LocalAppData%\DocumentManager\debug.log` (when verbose logging is enabled)
+**Smart Import Features:**
+- Automatic file type detection
+- Intelligent category suggestions
+- Duplicate detection
+- Batch thumbnail extraction
+- Progress reporting
 
-## Database Schema
+### Category Manager
 
-The Document entity includes:
-- Id (auto-generated)
-- Title
-- Author
-- Category
-- Year
-- Tags (comma-separated)
-- FilePath (path to document file)
-- FileType (detected file type)
-- CoverImagePath (path to thumbnail image)
-- PageCount (for PDFs)
-- Notes
-- DateAdded
-- CoverPageIndex (which page to use for PDF thumbnails)
+Manage your document categories with powerful features:
 
-## File Type Indicators
+1. Go to **Tools → Category Manager**
+2. Available operations:
+   - **New**: Create custom categories
+   - **Edit**: Modify existing categories
+   - **Delete**: Remove unused categories
+   - **Move Up/Down**: Change sort order
+   - **Import Defaults**: Add 27 predefined categories
 
-Each file type has a distinctive visual identity:
-- **Color-coded badges** on thumbnails
-- **File type icons** (📄 PDF, 📝 TXT, 📘 Word, 📊 Excel, 📽️ PowerPoint, 🖼️ Image)
-- **Intelligent thumbnails** adapted to content type
+**Category Properties:**
+- **Name**: Unique identifier
+- **Description**: Optional notes
+- **Color**: Visual coding (hex color)
+- **Sort Order**: Display position
+- **Is Default**: System category flag
 
-## Tips
+### Search & Filter
 
-- Organize documents using categories (e.g., "Technical", "Research", "Personal")
-- Use tags for better searchability (comma-separated)
-- Extract thumbnails for better visual organization
-- Use internal viewers for PDFs, text, RTF, and images
-- Office files open in their default applications for full editing
-- File type badges help you quickly identify document types
+Find documents quickly with powerful search:
 
-## Troubleshooting
+1. **Quick Search**:
+   - Enter keywords in search box
+   - Searches title, author, and tags
+   - Real-time results
 
-### File Not Found
-If a file has been moved or deleted, the application will prompt you to locate it manually when you try to open it.
+2. **Category Filter**:
+   - Select category from dropdown
+   - Shows only documents in that category
 
-### Thumbnail Extraction Fails
-- Ensure the file is not corrupted
-- Check that PDF files are not password-protected
-- Some file types use icon-based thumbnails by default
-- Enable verbose logging in settings for detailed error information
+3. **Year Filter**:
+   - Select year from dropdown
+   - Shows documents from that year
 
-### Office Files Won't Open
-- Ensure you have the appropriate Microsoft Office applications installed
-- The application will try to open files in their default associated program
-- Check Windows file associations if files don't open properly
+4. **Combine Filters**:
+   - Use multiple filters together
+   - Click **Show All** to reset
 
-### Performance
-- Large files may take longer to load and render
-- Thumbnail extraction is faster when done in bulk during import
-- Thumbnail cache improves loading times after first extraction
-- Image files are resized for optimal performance
+### Folder Browser
 
-## Advanced Features
+Organize documents by folder structure:
 
-For detailed information about multi-file type support, see [MULTI_FILE_TYPE_SUPPORT.md](MULTI_FILE_TYPE_SUPPORT.md)
+1. Switch to **Folders** tab
+2. Navigate folder tree in left panel
+3. View document details in right panel
+4. Drag and drop documents to move between folders
 
-## Based on MagazineCollector Template
+**Folder Features:**
+- Hierarchical view
+- Drag-and-drop support
+- Right-click context menus
+- Document count indicators
 
-This application was created using the MagazineCollector app as a template, expanded to support multiple document types for universal document management.
+### Document Viewing
+
+Multiple viewing options:
+
+1. **Internal Viewer** (double-click or right-click → Read Document):
+   - PDFs open in PDF Viewer
+   - Other formats in Universal Viewer
+   - Navigation controls
+   - Zoom and page controls
+
+2. **External Viewer** (right-click → Open in External Viewer):
+   - Opens in default system application
+   - Full native functionality
+
+3. **Context Menu**:
+   - Read Document
+   - Open in External Viewer
+   - Edit (metadata)
+   - Delete
+
+### Editing Documents
+
+Edit document metadata at any time:
+
+1. Right-click document → **Edit**
+2. Modify any fields
+3. Update thumbnail if needed
+4. Click **Save**
+
+Changes are immediately reflected in the database and UI.
+
+### Deleting Documents
+
+Remove documents from collection:
+
+1. Right-click document → **Delete**
+2. Confirm deletion
+3. Choose whether to delete file from disk (optional)
+
+**Note**: Deleting from the collection does not automatically delete the file unless you choose to.
+
+## 🏗️ Architecture
+
+### Technology Stack
+
+```
+┌─────────────────────────────────────────┐
+│         Document Manager UI              │
+│         (Windows Forms)                  │
+└─────────────────────────────────────────┘
+                 │
+    ┌────────────┼────────────┐
+    │            │            │
+    ▼            ▼            ▼
+┌─────────┐  ┌─────────┐  ┌─────────┐
+│Document │  │Category │  │ Smart   │
+│ Manager │  │ Manager │  │ Import  │
+└─────────┘  └─────────┘  └─────────┘
+                 │
+                 ▼
+    ┌────────────────────────────┐
+    │   Entity Framework Core    │
+    │   (Data Access Layer)      │
+    └────────────────────────────┘
+                 │
+                 ▼
+    ┌────────────────────────────┐
+    │     SQLite Database        │
+    │     (Local Storage)        │
+    └────────────────────────────┘
+```
+
+### Database Schema
+
+#### Documents Table
+| Column | Type | Description |
+|--------|------|-------------|
+| Id | INTEGER | Primary key |
+| Title | TEXT | Document title |
+| Author | TEXT | Document author |
+| Category | TEXT | Category name |
+| Year | INTEGER | Publication year |
+| Tags | TEXT | Comma-separated tags |
+| FilePath | TEXT | Full path to document |
+| CoverImagePath | TEXT | Path to thumbnail |
+| PageCount | INTEGER | Number of pages |
+| Notes | TEXT | User notes |
+| DateAdded | DATETIME | Import timestamp |
+| CoverPageIndex | INTEGER | Thumbnail page number |
+| FileType | TEXT | File type (PDF, DOCX, etc.) |
+
+#### Categories Table
+| Column | Type | Description |
+|--------|------|-------------|
+| Id | INTEGER | Primary key |
+| Name | TEXT | Category name (unique) |
+| Description | TEXT | Category description |
+| Color | TEXT | Hex color code |
+| SortOrder | INTEGER | Display order |
+| IsDefault | BOOLEAN | System category flag |
+| DateCreated | DATETIME | Creation timestamp |
+
+### File Structure
+
+```
+DocumentManager/
+├── bin/                      # Compiled binaries
+├── obj/                      # Build artifacts
+├── AppSettings.cs            # Application settings
+├── Category.cs               # Category entity
+├── CategoryInitializer.cs    # Category database setup
+├── CategoryManagerForm.cs    # Category management UI
+├── DefaultCategories.cs      # Predefined categories
+├── DebugLogger.cs            # Logging utility
+├── Document.cs               # Document entity
+├── DocumentContext.cs        # EF Core database context
+├── DocumentForm.cs           # Add/Edit document UI
+├── FileTypeHelper.cs         # File type detection
+├── Form1.cs                  # Main application form
+├── PdfThumbnailExtractor.cs  # PDF thumbnail generation
+├── PdfViewerForm.cs          # PDF viewing UI
+├── PreferencesForm.cs        # Settings UI
+├── Program.cs                # Application entry point
+├── SmartImportForm.cs        # Bulk import UI
+├── SmartImportService.cs     # Import logic
+├── ThumbnailExtractor.cs     # Thumbnail generation
+├── UniversalViewerForm.cs    # Universal document viewer
+└── README.md                 # This file
+```
+
+### Data Storage
+
+**Database Location**: `%LocalAppData%\DocumentManager\documents.db`
+
+**Cache Location**: `%LocalAppData%\DocumentManager\Thumbnails\`
+
+**Settings Location**: `%LocalAppData%\DocumentManager\settings.json`
+
+## 🎯 Supported File Types
+
+### Document Types
+- **PDF** (`.pdf`) - Portable Document Format
+- **Microsoft Word** (`.doc`, `.docx`) - Word documents
+- **Microsoft Excel** (`.xls`, `.xlsx`) - Spreadsheets
+- **Microsoft PowerPoint** (`.ppt`, `.pptx`) - Presentations
+- **Text Files** (`.txt`, `.rtf`) - Plain text and rich text
+- **Images** (`.jpg`, `.png`, `.gif`, `.bmp`) - Image files
+- **Other** - Additional formats via external viewers
+
+### File Type Features
+- Automatic type detection
+- Color-coded badges
+- Type-specific icons
+- Optimized viewing
+
+## ⚙️ Configuration
+
+### Preferences
+
+Access via **File → Preferences**:
+
+- **Library Folder**: Default import location
+- **Thumbnail Cache Path**: Thumbnail storage location
+- **Verbose Debug Logging**: Enable detailed logs
+- **Auto-Extract Thumbnails**: Generate thumbnails on import
+
+### Database Management
+
+Tools available under **File → Preferences** or context menus:
+
+- **Optimize Database**: Run SQLite VACUUM
+- **Clear Cache**: Remove all cached thumbnails
+- **Rebuild Cache**: Regenerate all thumbnails
+- **Export Data**: Backup database (planned)
+
+## 🐛 Troubleshooting
+
+### Common Issues
+
+**Documents not showing thumbnails:**
+- Use **Extract Thumbnail** button in Edit form
+- Check thumbnail cache folder exists
+- Try **Rebuild Cache** in maintenance
+
+**Search not working:**
+- Click **Show All** to reset filters
+- Check search terms spelling
+- Verify documents exist in database
+
+**Import fails:**
+- Check file permissions
+- Verify file formats supported
+- Review debug log for errors
+
+**PDF Viewer crashes:**
+- Update .NET 8 runtime
+- Check PDF file integrity
+- Try external viewer instead
+
+### Debug Logging
+
+Enable verbose logging:
+1. **File → Preferences**
+2. Check **Verbose Debug Logging**
+3. Restart application
+4. Logs saved to `%LocalAppData%\DocumentManager\debug.log`
+
+### Database Corruption
+
+If database appears corrupted:
+1. Close application
+2. Backup `documents.db`
+3. Delete corrupted database
+4. Restart application (creates new database)
+5. Re-import documents
+
+## 📚 Documentation
+
+### Feature Guides
+- [Category Manager](CATEGORY_MANAGER_FEATURE.md) - Comprehensive category management
+- [Smart Import](SMART_IMPORT_FEATURE.md) - Bulk import documentation
+- [Folder Browser](FOLDER_BROWSER_FEATURE.md) - Folder management guide
+
+### Technical Documentation
+- [Category Manager Architecture](CATEGORY_MANAGER_DIAGRAM.md)
+- [Smart Import Summary](SMART_IMPORT_SUMMARY.md)
+- [Database Schema](CATEGORY_MANAGER_FEATURE.md#database-integration)
+
+### Quick References
+- [Category Manager Quick Ref](CATEGORY_MANAGER_QUICKREF.md)
+- [Smart Import Quick Start](SMART_IMPORT_QUICKSTART.md)
+- [Folder Browser Quick Ref](FOLDER_BROWSER_QUICKREF.md)
+
+## 🔧 Development
+
+### Building from Source
+
+**Prerequisites:**
+- Visual Studio 2022 or later
+- .NET 8 SDK
+- Windows 10/11 SDK
+
+**Steps:**
+```bash
+git clone https://github.com/fredfeldman/Collectors.git
+cd Collectors/DocumentManager
+dotnet restore
+dotnet build
+dotnet run
+```
+
+### Project Structure
+
+```csharp
+namespace DocumentManager
+{
+    // Core entities
+    public class Document { }
+    public class Category { }
+    
+    // Database
+    public class DocumentContext : DbContext { }
+    
+    // Forms
+    public partial class Form1 : Form { }
+    public partial class DocumentForm : Form { }
+    public partial class CategoryManagerForm : Form { }
+    
+    // Services
+    public static class SmartImportService { }
+    public static class CategoryInitializer { }
+}
+```
+
+### Contributing
+
+Contributions are welcome! Please follow these guidelines:
+
+1. **Fork** the repository
+2. **Create** a feature branch (`git checkout -b feature/AmazingFeature`)
+3. **Commit** your changes (`git commit -m 'Add amazing feature'`)
+4. **Push** to the branch (`git push origin feature/AmazingFeature`)
+5. **Open** a Pull Request
+
+**Code Standards:**
+- Follow C# coding conventions
+- Add XML documentation comments
+- Include unit tests for new features
+- Update README for user-facing changes
+
+## 📝 Changelog
+
+### Version 1.0.0 (Current)
+
+**Features:**
+- ✨ Initial release
+- 📁 Document management with rich metadata
+- 🎨 Category Manager with CRUD operations
+- 📥 Smart Import with automatic categorization
+- 🗂️ Folder browser with drag-and-drop
+- 👁️ Universal document viewer
+- 📄 Dedicated PDF viewer
+- 🔍 Search and filtering
+- 🎯 Zoom controls (50%-200%)
+- 💾 SQLite database with Entity Framework Core
+
+**Improvements:**
+- Enlarged DocumentForm with better spacing
+- Designer-compatible forms
+- 27 default categories pre-configured
+- Color-coded file type badges
+- Comprehensive documentation
+
+**Bug Fixes:**
+- Fixed designer lambda expression issues
+- Improved form loading performance
+- Enhanced error handling
+
+## 🤝 Credits
+
+### Development
+- **Lead Developer**: Fred Feldman
+- **Framework**: .NET 8 by Microsoft
+- **Database**: SQLite with Entity Framework Core
+
+### Libraries & Dependencies
+- **PDFiumSharp** - PDF rendering
+- **Microsoft.EntityFrameworkCore.Sqlite** - Database ORM
+- **System.Drawing.Common** - Image processing
+
+### Special Thanks
+- .NET Community
+- Stack Overflow Contributors
+- GitHub Copilot
+
+## 📄 License
+
+This project is licensed under the MIT License - see the [LICENSE](../LICENSE) file for details.
+
+## 🔗 Links
+
+- **Repository**: [https://github.com/fredfeldman/Collectors](https://github.com/fredfeldman/Collectors)
+- **Issues**: [https://github.com/fredfeldman/Collectors/issues](https://github.com/fredfeldman/Collectors/issues)
+- **Releases**: [https://github.com/fredfeldman/Collectors/releases](https://github.com/fredfeldman/Collectors/releases)
+
+## 💬 Support
+
+Need help? Have questions?
+
+- 📖 Check the [Documentation](#-documentation)
+- 🐛 [Report a Bug](https://github.com/fredfeldman/Collectors/issues)
+- 💡 [Request a Feature](https://github.com/fredfeldman/Collectors/issues)
+- 📧 Email: support@example.com
+
+## 🎯 Roadmap
+
+### Planned Features
+- [ ] Cloud sync support (OneDrive, Dropbox)
+- [ ] Advanced search with boolean operators
+- [ ] Document version control
+- [ ] Bulk operations (move, categorize, tag)
+- [ ] Export to various formats (CSV, JSON, XML)
+- [ ] Custom metadata fields
+- [ ] Document annotations
+- [ ] OCR support for scanned documents
+- [ ] Full-text search
+- [ ] Mobile companion app
+
+### Future Improvements
+- [ ] Dark mode theme
+- [ ] Customizable UI layouts
+- [ ] Plugin system for extensions
+- [ ] Multi-language support
+- [ ] Advanced reporting and statistics
+- [ ] Integration with cloud services
+- [ ] Automated backups
+- [ ] Document sharing capabilities
+
+---
+
+**Made with ❤️ using .NET 8 and Windows Forms**
+
+*Document Manager - Organize your digital document library with ease*

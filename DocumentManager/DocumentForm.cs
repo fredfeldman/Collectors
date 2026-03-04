@@ -12,6 +12,9 @@ namespace DocumentManager
             _isEditMode = document != null;
             _settings = AppSettings.Load();
 
+            // Load categories from database
+            LoadCategories();
+
             if (_isEditMode && document != null)
             {
                 Document = document;
@@ -22,6 +25,25 @@ namespace DocumentManager
             {
                 Document = new Document();
                 Text = "Add New Document";
+            }
+        }
+
+        private void LoadCategories()
+        {
+            using var context = new DocumentContext();
+            var categoryNames = CategoryInitializer.GetCategoryNames(context);
+
+            // Clear and repopulate category dropdown
+            cmbCategory.Items.Clear();
+
+            // If no categories in database, use defaults as fallback
+            if (categoryNames.Any())
+            {
+                cmbCategory.Items.AddRange(categoryNames.ToArray());
+            }
+            else
+            {
+                cmbCategory.Items.AddRange(DefaultCategories.GetAll());
             }
         }
 

@@ -6,10 +6,10 @@ namespace ComicBookCollector
 {
     public partial class Form1 : Form
     {
-        private ComicBookContext _context;
-        private AppSettings _settings;
-        private GlobalAppSettings _globalSettings;
-        private LibraryConfig _currentLibrary;
+        private ComicBookContext _context = null!;
+        private AppSettings _settings = null!;
+        private GlobalAppSettings _globalSettings = null!;
+        private LibraryConfig _currentLibrary = null!;
         private int _thumbnailZoom = 200; // Percentage zoom level (50-300%), default 200% for 4K displays
         private Dictionary<string, CachedImage> _imageCache = new Dictionary<string, CachedImage>();
         private const int MAX_CACHE_SIZE = 2000; // Maximum number of images to cache (large collections support)
@@ -20,7 +20,7 @@ namespace ComicBookCollector
         // Note: Cached images are managed with LRU eviction to handle large collections efficiently
 
         // Disk cache for persistent thumbnail storage (survives app restarts)
-        private ThumbnailDiskCache _diskCache;
+        private ThumbnailDiskCache _diskCache = null!;
 
         // Cache statistics tracking
         private class CacheStatistics
@@ -91,10 +91,29 @@ namespace ComicBookCollector
         private System.Windows.Forms.Timer? _resizeTimer;
         private Size _lastSize;
 
+        /// <summary>
+        /// Parameterless constructor for designer support
+        /// </summary>
+        public Form1() : this(null!)
+        {
+            // This constructor is only called by the designer
+            // The null! suppresses the nullable warning - it's safe because
+            // InitializeComponent() doesn't use the library parameter
+        }
+
         public Form1(LibraryConfig library)
         {
             InitializeComponent();
 
+            // Designer-only mode: skip runtime initialization
+            if (library == null)
+            {
+                // Set design-time defaults
+                this.Text = "Comic Book Collector";
+                return;
+            }
+
+            // Runtime initialization continues below
             // Start maximized
             this.WindowState = FormWindowState.Maximized;
 
@@ -159,6 +178,52 @@ namespace ComicBookCollector
 
             // Add resize event handler
             flowLayoutPanel.Resize += FlowLayoutPanel_Resize;
+        }
+
+        private void Form1_KeyDown(object? sender, KeyEventArgs e)
+        {
+            // Handle keyboard navigation for pagination
+            // Only process if we have multiple pages
+            if (_totalPages <= 1) return;
+
+            // Check if any text input control has focus (don't hijack typing)
+            if (ActiveControl is TextBox || ActiveControl is ComboBox)
+                return;
+
+            switch (e.KeyCode)
+            {
+                case Keys.PageDown:
+                    if (_currentPage < _totalPages)
+                    {
+                        NextPage();
+                        e.Handled = true;
+                    }
+                    break;
+
+                case Keys.PageUp:
+                    if (_currentPage > 1)
+                    {
+                        PreviousPage();
+                        e.Handled = true;
+                    }
+                    break;
+
+                case Keys.Home:
+                    if (_currentPage != 1)
+                    {
+                        FirstPage();
+                        e.Handled = true;
+                    }
+                    break;
+
+                case Keys.End:
+                    if (_currentPage != _totalPages)
+                    {
+                        LastPage();
+                        e.Handled = true;
+                    }
+                    break;
+            }
         }
 
         private void FlowLayoutPanel_MouseWheel(object? sender, MouseEventArgs e)

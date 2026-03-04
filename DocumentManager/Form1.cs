@@ -16,6 +16,10 @@ namespace DocumentManager
             _context = new DocumentContext();
             _context.Database.EnsureCreated();
             EnsureSchemaUpdated();
+
+            // Initialize categories with defaults if needed
+            CategoryInitializer.Initialize(_context);
+
             _settings = AppSettings.Load();
 
             DebugLogger.SetVerboseLogging(_settings.VerboseDebugLogging);
@@ -125,13 +129,22 @@ namespace DocumentManager
         {
             cmbFilterCategory.Items.Clear();
             cmbFilterCategory.Items.Add("(All Categories)");
-            var categories = _context.Documents
-                .Where(d => !string.IsNullOrEmpty(d.Category))
-                .Select(d => d.Category)
-                .Distinct()
-                .OrderBy(c => c)
-                .ToList();
-            foreach (var category in categories)
+
+            // Load categories from the Categories table (with fallback to document categories)
+            var categoryNames = CategoryInitializer.GetCategoryNames(_context);
+
+            // If no categories defined yet, get unique categories from existing documents
+            if (!categoryNames.Any())
+            {
+                categoryNames = _context.Documents
+                    .Where(d => !string.IsNullOrEmpty(d.Category))
+                    .Select(d => d.Category)
+                    .Distinct()
+                    .OrderBy(c => c)
+                    .ToList();
+            }
+
+            foreach (var category in categoryNames)
             {
                 cmbFilterCategory.Items.Add(category);
             }
@@ -678,6 +691,20 @@ namespace DocumentManager
                 _settings = AppSettings.Load();
                 DebugLogger.SetVerboseLogging(_settings.VerboseDebugLogging);
             }
+        }
+
+        private void exitToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            Close();
+        }
+
+        private void categoryManagerToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            using var categoryManagerForm = new CategoryManagerForm();
+            categoryManagerForm.ShowDialog();
+
+            // Reload filter options after category changes
+            LoadFilterOptions();
         }
 
         private void smartImportToolStripMenuItem_Click(object sender, EventArgs e)

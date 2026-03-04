@@ -45,103 +45,251 @@ namespace DocumentManager
             numCoverPage = new NumericUpDown();
             btnSave = new Button();
             btnCancel = new Button();
+            lblTitle = new Label();
+            lblAuthor = new Label();
+            lblCategory = new Label();
+            lblYear = new Label();
+            lblTags = new Label();
+            lblFile = new Label();
+            lblPages = new Label();
+            lblCoverPage = new Label();
+            lblCover = new Label();
+            lblNotes = new Label();
             ((System.ComponentModel.ISupportInitialize)numYear).BeginInit();
             ((System.ComponentModel.ISupportInitialize)numPageCount).BeginInit();
             ((System.ComponentModel.ISupportInitialize)numCoverPage).BeginInit();
             SuspendLayout();
-
-            // Title
-            var lblTitle = new Label { Text = "Title:", Location = new Point(20, 20), AutoSize = true };
-            txtTitle = new TextBox { Location = new Point(150, 17), Width = 350 };
-
-            // Author
-            var lblAuthor = new Label { Text = "Author:", Location = new Point(20, 55), AutoSize = true };
-            txtAuthor = new TextBox { Location = new Point(150, 52), Width = 350 };
-
-            // Category
-            var lblCategory = new Label { Text = "Category:", Location = new Point(20, 90), AutoSize = true };
-            cmbCategory = new ComboBox 
-            { 
-                Location = new Point(150, 87), 
-                Width = 350,
-                DropDownStyle = ComboBoxStyle.DropDown,
-                AutoCompleteMode = AutoCompleteMode.SuggestAppend,
-                AutoCompleteSource = AutoCompleteSource.ListItems
-            };
-            // Populate with default categories
-            cmbCategory.Items.AddRange(DefaultCategories.GetAll());
-
-            // Year
-            var lblYear = new Label { Text = "Year:", Location = new Point(20, 125), AutoSize = true };
-            numYear = new NumericUpDown { Location = new Point(150, 122), Width = 100, Minimum = 1800, Maximum = 2100, Value = DateTime.Now.Year };
-
-            // Tags
-            var lblTags = new Label { Text = "Tags:", Location = new Point(270, 125), AutoSize = true };
-            txtTags = new TextBox { Location = new Point(320, 122), Width = 180 };
-
-            // Document File Path
-            var lblFile = new Label { Text = "File:", Location = new Point(20, 160), AutoSize = true };
-            txtFilePath = new TextBox { Location = new Point(150, 157), Width = 280 };
-            btnBrowseFile = new Button { Text = "Browse...", Location = new Point(435, 155), Width = 80, Height = 27 };
-            btnBrowseFile.Click += btnBrowseFile_Click;
-
-            // Page Count
-            var lblPages = new Label { Text = "Page Count:", Location = new Point(20, 195), AutoSize = true };
-            numPageCount = new NumericUpDown { Location = new Point(150, 192), Width = 100, Maximum = 9999 };
-
-            // Cover Page Index
-            var lblCoverPage = new Label { Text = "Cover Page #:", Location = new Point(270, 195), AutoSize = true };
-            numCoverPage = new NumericUpDown { Location = new Point(380, 192), Width = 100, Minimum = 1, Maximum = 9999, Value = 1 };
-
-            // Cover/Thumbnail Image Path
-            var lblCover = new Label { Text = "Thumbnail:", Location = new Point(20, 230), AutoSize = true };
-            txtCoverPath = new TextBox { Location = new Point(150, 227), Width = 280 };
-            btnBrowseCover = new Button { Text = "Browse...", Location = new Point(435, 225), Width = 80, Height = 27 };
+            // 
+            // txtTitle
+            // 
+            txtTitle.Location = new Point(0, 0);
+            txtTitle.Name = "txtTitle";
+            txtTitle.Size = new Size(100, 31);
+            txtTitle.TabIndex = 1;
+            // 
+            // txtAuthor
+            // 
+            txtAuthor.Location = new Point(0, 0);
+            txtAuthor.Name = "txtAuthor";
+            txtAuthor.Size = new Size(100, 31);
+            txtAuthor.TabIndex = 3;
+            // 
+            // cmbCategory
+            // 
+            cmbCategory.Location = new Point(0, 0);
+            cmbCategory.Name = "cmbCategory";
+            cmbCategory.Size = new Size(121, 33);
+            cmbCategory.TabIndex = 5;
+            // 
+            // numYear
+            // 
+            numYear.Location = new Point(0, 0);
+            numYear.Name = "numYear";
+            numYear.Size = new Size(120, 31);
+            numYear.TabIndex = 7;
+            // 
+            // txtTags
+            // 
+            txtTags.Location = new Point(0, 0);
+            txtTags.Name = "txtTags";
+            txtTags.Size = new Size(100, 31);
+            txtTags.TabIndex = 9;
+            // 
+            // txtCoverPath
+            // 
+            txtCoverPath.Location = new Point(0, 0);
+            txtCoverPath.Name = "txtCoverPath";
+            txtCoverPath.Size = new Size(100, 31);
+            txtCoverPath.TabIndex = 18;
+            // 
+            // btnBrowseCover
+            // 
+            btnBrowseCover.Location = new Point(0, 0);
+            btnBrowseCover.Name = "btnBrowseCover";
+            btnBrowseCover.Size = new Size(75, 23);
+            btnBrowseCover.TabIndex = 19;
             btnBrowseCover.Click += btnBrowseCover_Click;
-
-            // Extract Thumbnail Button
-            btnExtractCover = new Button { Text = "Extract Thumbnail", Location = new Point(150, 260), Width = 180, Height = 30 };
+            // 
+            // btnExtractCover
+            // 
+            btnExtractCover.Location = new Point(0, 0);
+            btnExtractCover.Name = "btnExtractCover";
+            btnExtractCover.Size = new Size(75, 23);
+            btnExtractCover.TabIndex = 20;
             btnExtractCover.Click += btnExtractCover_Click;
-
-            // Notes
-            var lblNotes = new Label { Text = "Notes:", Location = new Point(20, 305), AutoSize = true };
-            txtNotes = new TextBox { Location = new Point(150, 302), Width = 350, Height = 100, Multiline = true, ScrollBars = ScrollBars.Vertical };
-
-            // Buttons
-            btnSave = new Button { Text = "Save", Location = new Point(300, 420), Width = 100, Height = 35 };
+            // 
+            // txtFilePath
+            // 
+            txtFilePath.Location = new Point(0, 0);
+            txtFilePath.Name = "txtFilePath";
+            txtFilePath.Size = new Size(100, 31);
+            txtFilePath.TabIndex = 11;
+            // 
+            // btnBrowseFile
+            // 
+            btnBrowseFile.Location = new Point(0, 0);
+            btnBrowseFile.Name = "btnBrowseFile";
+            btnBrowseFile.Size = new Size(75, 23);
+            btnBrowseFile.TabIndex = 12;
+            btnBrowseFile.Click += btnBrowseFile_Click;
+            // 
+            // numPageCount
+            // 
+            numPageCount.Location = new Point(0, 0);
+            numPageCount.Name = "numPageCount";
+            numPageCount.Size = new Size(120, 31);
+            numPageCount.TabIndex = 14;
+            // 
+            // txtNotes
+            // 
+            txtNotes.Location = new Point(0, 0);
+            txtNotes.Name = "txtNotes";
+            txtNotes.Size = new Size(100, 31);
+            txtNotes.TabIndex = 22;
+            // 
+            // numCoverPage
+            // 
+            numCoverPage.Location = new Point(0, 0);
+            numCoverPage.Name = "numCoverPage";
+            numCoverPage.Size = new Size(120, 31);
+            numCoverPage.TabIndex = 16;
+            // 
+            // btnSave
+            // 
+            btnSave.Location = new Point(0, 0);
+            btnSave.Name = "btnSave";
+            btnSave.Size = new Size(75, 23);
+            btnSave.TabIndex = 23;
             btnSave.Click += btnSave_Click;
-            btnCancel = new Button { Text = "Cancel", Location = new Point(410, 420), Width = 100, Height = 35 };
+            // 
+            // btnCancel
+            // 
+            btnCancel.Location = new Point(0, 0);
+            btnCancel.Name = "btnCancel";
+            btnCancel.Size = new Size(75, 23);
+            btnCancel.TabIndex = 24;
             btnCancel.Click += btnCancel_Click;
-
-            // Add all controls
-            Controls.AddRange(new Control[] {
-                lblTitle, txtTitle,
-                lblAuthor, txtAuthor,
-                lblCategory, cmbCategory,
-                lblYear, numYear,
-                lblTags, txtTags,
-                lblFile, txtFilePath, btnBrowseFile,
-                lblPages, numPageCount,
-                lblCoverPage, numCoverPage,
-                lblCover, txtCoverPath, btnBrowseCover,
-                btnExtractCover,
-                lblNotes, txtNotes,
-                btnSave, btnCancel
-            });
-
-            // Form properties
-            ClientSize = new Size(630, 480);
+            // 
+            // lblTitle
+            // 
+            lblTitle.Location = new Point(0, 0);
+            lblTitle.Name = "lblTitle";
+            lblTitle.Size = new Size(100, 23);
+            lblTitle.TabIndex = 0;
+            // 
+            // lblAuthor
+            // 
+            lblAuthor.Location = new Point(0, 0);
+            lblAuthor.Name = "lblAuthor";
+            lblAuthor.Size = new Size(100, 23);
+            lblAuthor.TabIndex = 2;
+            // 
+            // lblCategory
+            // 
+            lblCategory.Location = new Point(0, 0);
+            lblCategory.Name = "lblCategory";
+            lblCategory.Size = new Size(100, 23);
+            lblCategory.TabIndex = 4;
+            // 
+            // lblYear
+            // 
+            lblYear.Location = new Point(0, 0);
+            lblYear.Name = "lblYear";
+            lblYear.Size = new Size(100, 23);
+            lblYear.TabIndex = 6;
+            // 
+            // lblTags
+            // 
+            lblTags.Location = new Point(0, 0);
+            lblTags.Name = "lblTags";
+            lblTags.Size = new Size(100, 23);
+            lblTags.TabIndex = 8;
+            // 
+            // lblFile
+            // 
+            lblFile.Location = new Point(0, 0);
+            lblFile.Name = "lblFile";
+            lblFile.Size = new Size(100, 23);
+            lblFile.TabIndex = 10;
+            // 
+            // lblPages
+            // 
+            lblPages.Location = new Point(0, 0);
+            lblPages.Name = "lblPages";
+            lblPages.Size = new Size(100, 23);
+            lblPages.TabIndex = 13;
+            // 
+            // lblCoverPage
+            // 
+            lblCoverPage.Location = new Point(0, 0);
+            lblCoverPage.Name = "lblCoverPage";
+            lblCoverPage.Size = new Size(100, 23);
+            lblCoverPage.TabIndex = 15;
+            // 
+            // lblCover
+            // 
+            lblCover.Location = new Point(0, 0);
+            lblCover.Name = "lblCover";
+            lblCover.Size = new Size(100, 23);
+            lblCover.TabIndex = 17;
+            // 
+            // lblNotes
+            // 
+            lblNotes.Location = new Point(0, 0);
+            lblNotes.Name = "lblNotes";
+            lblNotes.Size = new Size(100, 23);
+            lblNotes.TabIndex = 21;
+            // 
+            // DocumentForm
+            // 
+            ClientSize = new Size(680, 610);
+            Controls.Add(lblTitle);
+            Controls.Add(txtTitle);
+            Controls.Add(lblAuthor);
+            Controls.Add(txtAuthor);
+            Controls.Add(lblCategory);
+            Controls.Add(cmbCategory);
+            Controls.Add(lblYear);
+            Controls.Add(numYear);
+            Controls.Add(lblTags);
+            Controls.Add(txtTags);
+            Controls.Add(lblFile);
+            Controls.Add(txtFilePath);
+            Controls.Add(btnBrowseFile);
+            Controls.Add(lblPages);
+            Controls.Add(numPageCount);
+            Controls.Add(lblCoverPage);
+            Controls.Add(numCoverPage);
+            Controls.Add(lblCover);
+            Controls.Add(txtCoverPath);
+            Controls.Add(btnBrowseCover);
+            Controls.Add(btnExtractCover);
+            Controls.Add(lblNotes);
+            Controls.Add(txtNotes);
+            Controls.Add(btnSave);
+            Controls.Add(btnCancel);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
+            Name = "DocumentForm";
             StartPosition = FormStartPosition.CenterParent;
             Text = "Document Form";
-
             ((System.ComponentModel.ISupportInitialize)numYear).EndInit();
             ((System.ComponentModel.ISupportInitialize)numPageCount).EndInit();
             ((System.ComponentModel.ISupportInitialize)numCoverPage).EndInit();
             ResumeLayout(false);
             PerformLayout();
         }
+
+        private Label lblTitle;
+        private Label lblAuthor;
+        private Label lblCategory;
+        private Label lblYear;
+        private Label lblTags;
+        private Label lblFile;
+        private Label lblPages;
+        private Label lblCoverPage;
+        private Label lblCover;
+        private Label lblNotes;
     }
 }

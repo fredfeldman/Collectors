@@ -666,10 +666,12 @@
             Controls.Add(topPanel);
             Controls.Add(menuStrip);
             Controls.Add(statusStrip);
+            KeyPreview = true;
             MainMenuStrip = menuStrip;
             Name = "Form1";
             StartPosition = FormStartPosition.CenterScreen;
             Text = "Comic Book Collector";
+            KeyDown += Form1_KeyDown;
             menuStrip.ResumeLayout(false);
             menuStrip.PerformLayout();
             topPanel.ResumeLayout(false);

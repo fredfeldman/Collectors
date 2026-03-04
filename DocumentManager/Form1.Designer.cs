@@ -8,6 +8,8 @@
         private ToolStripMenuItem smartImportToolStripMenuItem;
         private ToolStripMenuItem preferencesToolStripMenuItem;
         private ToolStripMenuItem exitToolStripMenuItem;
+        private ToolStripMenuItem toolsToolStripMenuItem;
+        private ToolStripMenuItem categoryManagerToolStripMenuItem;
         private FlowLayoutPanel flowLayoutPanel;
         private Button btnAdd;
         private Button btnImport;
@@ -43,6 +45,8 @@
             smartImportToolStripMenuItem = new ToolStripMenuItem();
             preferencesToolStripMenuItem = new ToolStripMenuItem();
             exitToolStripMenuItem = new ToolStripMenuItem();
+            toolsToolStripMenuItem = new ToolStripMenuItem();
+            categoryManagerToolStripMenuItem = new ToolStripMenuItem();
             topPanel = new Panel();
             lblTitle = new Label();
             btnImport = new Button();
@@ -83,7 +87,7 @@
             // menuStrip
             // 
             menuStrip.ImageScalingSize = new Size(24, 24);
-            menuStrip.Items.AddRange(new ToolStripItem[] { fileToolStripMenuItem });
+            menuStrip.Items.AddRange(new ToolStripItem[] { fileToolStripMenuItem, toolsToolStripMenuItem });
             menuStrip.Location = new Point(0, 0);
             menuStrip.Name = "menuStrip";
             menuStrip.Size = new Size(1600, 33);
@@ -116,7 +120,21 @@
             exitToolStripMenuItem.Name = "exitToolStripMenuItem";
             exitToolStripMenuItem.Size = new Size(201, 34);
             exitToolStripMenuItem.Text = "Exit";
-            exitToolStripMenuItem.Click += (s, e) => Close();
+            exitToolStripMenuItem.Click += exitToolStripMenuItem_Click;
+            // 
+            // toolsToolStripMenuItem
+            // 
+            toolsToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { categoryManagerToolStripMenuItem });
+            toolsToolStripMenuItem.Name = "toolsToolStripMenuItem";
+            toolsToolStripMenuItem.Size = new Size(69, 29);
+            toolsToolStripMenuItem.Text = "Tools";
+            // 
+            // categoryManagerToolStripMenuItem
+            // 
+            categoryManagerToolStripMenuItem.Name = "categoryManagerToolStripMenuItem";
+            categoryManagerToolStripMenuItem.Size = new Size(245, 34);
+            categoryManagerToolStripMenuItem.Text = "Category Manager...";
+            categoryManagerToolStripMenuItem.Click += categoryManagerToolStripMenuItem_Click;
             // 
             // topPanel
             // 
