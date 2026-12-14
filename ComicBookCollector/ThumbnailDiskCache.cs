@@ -1,108 +1,162 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace ComicBookCollector
 {
     /// <summary>
     /// Manages persistent disk cache for thumbnail images to survive app restarts.
-    /// Uses MD5 hash of (filepath + zoom + modification date) as cache key.
+    /// Uses MD5 hash of (filepath + size + modification date) as cache key, so an edited
+    /// source image automatically gets a new entry (stale entries age out via LRU cleanup).
+    ///
+    /// The cache owns its directory exclusively: cleanup only ever deletes files that
+    /// match the cache's own naming pattern.
     /// </summary>
     public class ThumbnailDiskCache
     {
+        private const string CacheExtension = ".jpg";
+        private const string CacheSearchPattern = "*" + CacheExtension;
+        private const long DEFAULT_MAX_CACHE_SIZE_MB = 1000; // 1 GB default
+
+        // Refresh an entry's timestamp on hit at most once per day (keeps LRU order without a write per hit)
+        private static readonly TimeSpan TouchInterval = TimeSpan.FromDays(1);
+
+        // Legacy entries were "<32 hex chars>.png" stored next to the extracted cover images
+        private static readonly Regex LegacyEntryName = new("^[0-9a-f]{32}\\.png$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
         private readonly string _cacheDirectory;
         private readonly long _maxCacheSizeBytes;
-        private const long DEFAULT_MAX_CACHE_SIZE_MB = 1000; // 1 GB default
         private readonly object _cacheLock = new object();
+        private long _currentSizeBytes;
+        private int _cleanupScheduled;
 
         /// <summary>
         /// Creates a disk cache with default location under application folder.
         /// </summary>
         public ThumbnailDiskCache(long maxCacheSizeMB = DEFAULT_MAX_CACHE_SIZE_MB)
+            : this(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Cache"), maxCacheSizeMB)
         {
-            // Create cache directory under application folder
-            string appDirectory = AppDomain.CurrentDomain.BaseDirectory;
-            _cacheDirectory = Path.Combine(appDirectory, "Cache");
-            _maxCacheSizeBytes = maxCacheSizeMB * 1024 * 1024;
-
-            // Ensure cache directory exists
-            Directory.CreateDirectory(_cacheDirectory);
-
-            DebugLogger.Log($"Disk cache initialized at: {_cacheDirectory}");
-            DebugLogger.Log($"Max cache size: {maxCacheSizeMB} MB");
         }
 
         /// <summary>
         /// Creates a disk cache with a custom cache directory path (for multi-library support).
+        /// The directory must be dedicated to this cache.
         /// </summary>
         public ThumbnailDiskCache(string cacheDirectory, long maxCacheSizeMB = DEFAULT_MAX_CACHE_SIZE_MB)
         {
             _cacheDirectory = cacheDirectory;
             _maxCacheSizeBytes = maxCacheSizeMB * 1024 * 1024;
 
-            // Ensure cache directory exists
             Directory.CreateDirectory(_cacheDirectory);
 
-            DebugLogger.Log($"Disk cache initialized at: {_cacheDirectory}");
-            DebugLogger.Log($"Max cache size: {maxCacheSizeMB} MB");
+            // One directory scan at startup; afterwards the size is tracked incrementally.
+            _currentSizeBytes = EnumerateCacheFiles().Sum(f => f.Length);
+
+            DebugLogger.Log($"Disk cache initialized at: {_cacheDirectory} ({_currentSizeBytes / (1024 * 1024)} MB, max {maxCacheSizeMB} MB)");
         }
 
+        public string CacheDirectory => _cacheDirectory;
+
         /// <summary>
-        /// Generate a cache key based on source file path, dimensions, and modification date.
-        /// This ensures cache invalidation when source file changes.
+        /// Deletes thumbnail entries written by older versions, which stored "&lt;md5&gt;.png" files in the
+        /// same folder as the extracted cover images. Only files matching that exact pattern are removed.
         /// </summary>
-        private string GenerateCacheKey(string sourceFilePath, int width, int height)
+        public static void DeleteLegacyEntries(string legacyDirectory)
         {
             try
             {
-                // Get file modification time to detect changes
+                if (!Directory.Exists(legacyDirectory))
+                    return;
+
+                int removed = 0;
+                foreach (var file in Directory.EnumerateFiles(legacyDirectory, "*.png", SearchOption.TopDirectoryOnly))
+                {
+                    if (!LegacyEntryName.IsMatch(Path.GetFileName(file)))
+                        continue;
+                    try
+                    {
+                        File.Delete(file);
+                        removed++;
+                    }
+                    catch (Exception ex)
+                    {
+                        DebugLogger.LogException($"Error deleting legacy cache file: {file}", ex);
+                    }
+                }
+
+                if (removed > 0)
+                    DebugLogger.Log($"Removed {removed} legacy thumbnail cache files from {legacyDirectory}");
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.LogException("Error removing legacy cache entries", ex);
+            }
+        }
+
+        private IEnumerable<FileInfo> EnumerateCacheFiles()
+        {
+            var directoryInfo = new DirectoryInfo(_cacheDirectory);
+            return directoryInfo.Exists
+                ? directoryInfo.EnumerateFiles(CacheSearchPattern)
+                : Enumerable.Empty<FileInfo>();
+        }
+
+        /// <summary>
+        /// Builds the cache file path for a source file and thumbnail size, or null if the source is unreadable.
+        /// </summary>
+        private string? GetCachePath(string sourceFilePath, int width, int height)
+        {
+            try
+            {
                 var fileInfo = new FileInfo(sourceFilePath);
-                string modifiedTime = fileInfo.LastWriteTimeUtc.Ticks.ToString();
+                if (!fileInfo.Exists)
+                    return null;
 
-                // Create cache key: filepath + dimensions + modified time
-                string keyData = $"{sourceFilePath}|{width}x{height}|{modifiedTime}";
-
-                // Generate MD5 hash for compact, valid filename
-                using var md5 = MD5.Create();
-                byte[] hashBytes = md5.ComputeHash(Encoding.UTF8.GetBytes(keyData));
-                string hash = BitConverter.ToString(hashBytes).Replace("-", "").ToLower();
-
-                return $"{hash}.png";
+                string keyData = $"{sourceFilePath}|{width}x{height}|{fileInfo.LastWriteTimeUtc.Ticks}";
+                string hash = Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(keyData))).ToLowerInvariant();
+                return Path.Combine(_cacheDirectory, hash + CacheExtension);
             }
             catch (Exception ex)
             {
                 DebugLogger.LogException($"Error generating cache key for {sourceFilePath}", ex);
-                return null!;
+                return null;
             }
         }
 
         /// <summary>
+        /// Returns true if a cached thumbnail exists for this source file and size.
+        /// </summary>
+        public bool Contains(string sourceFilePath, int width, int height)
+        {
+            string? cachePath = GetCachePath(sourceFilePath, width, height);
+            return cachePath != null && File.Exists(cachePath);
+        }
+
+        /// <summary>
         /// Try to load a cached thumbnail from disk.
-        /// Returns null if cache miss or file doesn't exist.
+        /// Returns a self-contained image (safe to use from any thread), or null on a cache miss.
         /// </summary>
         public Image? TryGetFromCache(string sourceFilePath, int width, int height)
         {
+            string? cachePath = GetCachePath(sourceFilePath, width, height);
+            if (cachePath == null)
+                return null;
+
             try
             {
-                string cacheKey = GenerateCacheKey(sourceFilePath, width, height);
-                if (string.IsNullOrEmpty(cacheKey))
+                var cacheFile = new FileInfo(cachePath);
+                if (!cacheFile.Exists)
                     return null;
 
-                string cachePath = Path.Combine(_cacheDirectory, cacheKey);
+                byte[] bytes = File.ReadAllBytes(cachePath);
+                var image = ImageHelpers.DecodeToImage(bytes, cachePath);
 
-                if (!File.Exists(cachePath))
-                    return null;
-
-                // Update access time for LRU tracking
-                lock (_cacheLock)
+                // Approximate LRU: refresh the timestamp occasionally instead of writing on every hit
+                if (image != null && DateTime.UtcNow - cacheFile.LastWriteTimeUtc > TouchInterval)
                 {
-                    File.SetLastAccessTimeUtc(cachePath, DateTime.UtcNow);
+                    try { File.SetLastWriteTimeUtc(cachePath, DateTime.UtcNow); } catch { /* best effort */ }
                 }
 
-                // Load image from cache file
-                using var stream = new FileStream(cachePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                var image = Image.FromStream(stream);
-
-                DebugLogger.Log($"Disk cache HIT: {Path.GetFileName(sourceFilePath)} ({width}x{height})");
                 return image;
             }
             catch (Exception ex)
@@ -113,28 +167,34 @@ namespace ComicBookCollector
         }
 
         /// <summary>
-        /// Save a thumbnail to disk cache.
+        /// Save an encoded thumbnail (JPEG bytes) to the disk cache. Thread-safe.
         /// </summary>
-        public void SaveToCache(string sourceFilePath, int width, int height, Image image)
+        public void SaveToCache(string sourceFilePath, int width, int height, byte[] encodedImage)
         {
+            string? cachePath = GetCachePath(sourceFilePath, width, height);
+            if (cachePath == null || encodedImage.Length == 0)
+                return;
+
             try
             {
-                string cacheKey = GenerateCacheKey(sourceFilePath, width, height);
-                if (string.IsNullOrEmpty(cacheKey))
-                    return;
+                // Write to a temp file then move, so a reader never sees a partially written entry
+                string tempPath = cachePath + "." + Environment.CurrentManagedThreadId + ".tmp";
+                File.WriteAllBytes(tempPath, encodedImage);
 
-                string cachePath = Path.Combine(_cacheDirectory, cacheKey);
-
+                long previousSize = 0;
                 lock (_cacheLock)
                 {
-                    // Save as PNG for lossless quality
-                    image.Save(cachePath, System.Drawing.Imaging.ImageFormat.Png);
-
-                    DebugLogger.Log($"Saved to disk cache: {Path.GetFileName(sourceFilePath)} ({width}x{height}) -> {cacheKey}");
+                    var existing = new FileInfo(cachePath);
+                    if (existing.Exists)
+                        previousSize = existing.Length;
+                    File.Move(tempPath, cachePath, overwrite: true);
                 }
 
-                // Check if cache size exceeded and cleanup if needed
-                Task.Run(() => CleanupCacheIfNeeded());
+                long newTotal = Interlocked.Add(ref _currentSizeBytes, encodedImage.Length - previousSize);
+                if (newTotal > _maxCacheSizeBytes && Interlocked.CompareExchange(ref _cleanupScheduled, 1, 0) == 0)
+                {
+                    Task.Run(CleanupCache);
+                }
             }
             catch (Exception ex)
             {
@@ -143,25 +203,9 @@ namespace ComicBookCollector
         }
 
         /// <summary>
-        /// Get current cache size in bytes.
+        /// Get current cache size in bytes (tracked incrementally, no directory scan).
         /// </summary>
-        public long GetCacheSize()
-        {
-            try
-            {
-                var directoryInfo = new DirectoryInfo(_cacheDirectory);
-                if (!directoryInfo.Exists)
-                    return 0;
-
-                return directoryInfo.GetFiles("*.png")
-                    .Sum(file => file.Length);
-            }
-            catch (Exception ex)
-            {
-                DebugLogger.LogException("Error calculating cache size", ex);
-                return 0;
-            }
-        }
+        public long GetCacheSize() => Interlocked.Read(ref _currentSizeBytes);
 
         /// <summary>
         /// Get number of cached files.
@@ -170,11 +214,7 @@ namespace ComicBookCollector
         {
             try
             {
-                var directoryInfo = new DirectoryInfo(_cacheDirectory);
-                if (!directoryInfo.Exists)
-                    return 0;
-
-                return directoryInfo.GetFiles("*.png").Length;
+                return EnumerateCacheFiles().Count();
             }
             catch (Exception ex)
             {
@@ -184,55 +224,55 @@ namespace ComicBookCollector
         }
 
         /// <summary>
-        /// Clean up old cache files if total size exceeds maximum.
-        /// Uses LRU (Least Recently Used) strategy based on last access time.
+        /// Remove the oldest entries until the cache is at 80% of its maximum size.
         /// </summary>
-        private void CleanupCacheIfNeeded()
+        private void CleanupCache()
         {
             try
             {
                 lock (_cacheLock)
                 {
-                    long currentSize = GetCacheSize();
+                    var files = EnumerateCacheFiles().ToList();
+                    long currentSize = files.Sum(f => f.Length);
 
-                    if (currentSize <= _maxCacheSizeBytes)
-                        return;
-
-                    DebugLogger.Log($"Cache size ({currentSize / (1024 * 1024)} MB) exceeds maximum ({_maxCacheSizeBytes / (1024 * 1024)} MB), cleaning up...");
-
-                    var directoryInfo = new DirectoryInfo(_cacheDirectory);
-                    var files = directoryInfo.GetFiles("*.png")
-                        .OrderBy(f => f.LastAccessTimeUtc) // LRU: oldest access first
-                        .ToList();
-
-                    long sizeToRemove = currentSize - (_maxCacheSizeBytes * 80 / 100); // Remove down to 80% of max
-                    long removedSize = 0;
-                    int removedCount = 0;
-
-                    foreach (var file in files)
+                    if (currentSize > _maxCacheSizeBytes)
                     {
-                        if (removedSize >= sizeToRemove)
-                            break;
+                        DebugLogger.Log($"Cache size ({currentSize / (1024 * 1024)} MB) exceeds maximum ({_maxCacheSizeBytes / (1024 * 1024)} MB), cleaning up...");
 
-                        try
+                        long target = _maxCacheSizeBytes * 80 / 100;
+                        int removedCount = 0;
+
+                        foreach (var file in files.OrderBy(f => f.LastWriteTimeUtc))
                         {
-                            long fileSize = file.Length;
-                            file.Delete();
-                            removedSize += fileSize;
-                            removedCount++;
+                            if (currentSize <= target)
+                                break;
+
+                            try
+                            {
+                                long fileSize = file.Length;
+                                file.Delete();
+                                currentSize -= fileSize;
+                                removedCount++;
+                            }
+                            catch (Exception ex)
+                            {
+                                DebugLogger.LogException($"Error deleting cache file: {file.Name}", ex);
+                            }
                         }
-                        catch (Exception ex)
-                        {
-                            DebugLogger.LogException($"Error deleting cache file: {file.Name}", ex);
-                        }
+
+                        DebugLogger.Log($"Cache cleanup complete: Removed {removedCount} files");
                     }
 
-                    DebugLogger.Log($"Cache cleanup complete: Removed {removedCount} files ({removedSize / (1024 * 1024)} MB)");
+                    Interlocked.Exchange(ref _currentSizeBytes, currentSize);
                 }
             }
             catch (Exception ex)
             {
                 DebugLogger.LogException("Error during cache cleanup", ex);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _cleanupScheduled, 0);
             }
         }
 
@@ -245,19 +285,16 @@ namespace ComicBookCollector
             {
                 lock (_cacheLock)
                 {
-                    var directoryInfo = new DirectoryInfo(_cacheDirectory);
-                    if (!directoryInfo.Exists)
-                        return;
-
                     int count = 0;
                     long size = 0;
 
-                    foreach (var file in directoryInfo.GetFiles("*.png"))
+                    foreach (var file in EnumerateCacheFiles().ToList())
                     {
                         try
                         {
-                            size += file.Length;
+                            long length = file.Length;
                             file.Delete();
+                            size += length;
                             count++;
                         }
                         catch (Exception ex)
@@ -266,6 +303,7 @@ namespace ComicBookCollector
                         }
                     }
 
+                    Interlocked.Exchange(ref _currentSizeBytes, EnumerateCacheFiles().Sum(f => f.Length));
                     DebugLogger.Log($"Cache cleared: Removed {count} files ({size / (1024 * 1024)} MB)");
                 }
             }
@@ -276,60 +314,29 @@ namespace ComicBookCollector
         }
 
         /// <summary>
-        /// Remove cached thumbnails for a specific source file.
-        /// Useful when a comic's cover image is deleted or changed.
+        /// Get cache statistics for debugging/monitoring (single directory scan).
         /// </summary>
-        public void InvalidateCacheForFile(string sourceFilePath)
+        public CacheStatistics GetStatistics()
         {
+            int count = 0;
+            long size = 0;
             try
             {
-                lock (_cacheLock)
+                foreach (var file in EnumerateCacheFiles())
                 {
-                    var directoryInfo = new DirectoryInfo(_cacheDirectory);
-                    if (!directoryInfo.Exists)
-                        return;
-
-                    // Generate cache key pattern for this file (without modification time)
-                    // We'll need to check all possible cached versions
-                    string baseKey = Path.GetFileName(sourceFilePath).ToLower();
-
-                    var files = directoryInfo.GetFiles("*.png");
-                    int removed = 0;
-
-                    foreach (var file in files)
-                    {
-                        try
-                        {
-                            file.Delete();
-                            removed++;
-                        }
-                        catch (Exception ex)
-                        {
-                            DebugLogger.LogException($"Error deleting cache file: {file.Name}", ex);
-                        }
-                    }
-
-                    if (removed > 0)
-                    {
-                        DebugLogger.Log($"Invalidated cache for {sourceFilePath}: Removed {removed} files");
-                    }
+                    count++;
+                    size += file.Length;
                 }
             }
             catch (Exception ex)
             {
-                DebugLogger.LogException($"Error invalidating cache for {sourceFilePath}", ex);
+                DebugLogger.LogException("Error reading cache statistics", ex);
             }
-        }
 
-        /// <summary>
-        /// Get cache statistics for debugging/monitoring.
-        /// </summary>
-        public CacheStatistics GetStatistics()
-        {
             return new CacheStatistics
             {
-                TotalFiles = GetCacheFileCount(),
-                TotalSizeBytes = GetCacheSize(),
+                TotalFiles = count,
+                TotalSizeBytes = size,
                 CacheDirectory = _cacheDirectory,
                 MaxSizeBytes = _maxCacheSizeBytes
             };

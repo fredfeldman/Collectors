@@ -1,4 +1,4 @@
-using SharpCompress.Archives;
+﻿using SharpCompress.Archives;
 using SharpCompress.Archives.Rar;
 using SharpCompress.Archives.Zip;
 using SharpCompress.Common;
@@ -26,7 +26,11 @@ namespace ComicBookCollector
             }
         }
 
-        public async Task<List<ComicBook>> ScanFolderAsync(string folderPath, IProgress<string>? progress = null)
+        /// <summary>
+        /// Scans a folder tree for CBR/CBZ archives and image folders.
+        /// Paths in <paramref name="skipPaths"/> (already in the library) are not opened or hashed.
+        /// </summary>
+        public async Task<List<ComicBook>> ScanFolderAsync(string folderPath, IProgress<string>? progress = null, ISet<string>? skipPaths = null)
         {
             var comicBooks = new List<ComicBook>();
 
@@ -35,13 +39,22 @@ namespace ComicBookCollector
                 throw new DirectoryNotFoundException($"Folder not found: {folderPath}");
             }
 
-            // Scan for archive files (CBR/CBZ)
-            var cbrFiles = Directory.GetFiles(folderPath, "*.cbr", SearchOption.AllDirectories)
-                .Concat(Directory.GetFiles(folderPath, "*.cbz", SearchOption.AllDirectories))
-                .ToList();
+            // Walk the directory tree once (off the UI thread)
+            var (cbrFiles, comicFolders) = await Task.Run(() => FindComicSources(folderPath));
 
-            // Scan for folders containing images (comic books as folders)
-            var comicFolders = GetComicFolders(folderPath);
+            int alreadyImported = 0;
+            if (skipPaths != null && skipPaths.Count > 0)
+            {
+                int before = cbrFiles.Count + comicFolders.Count;
+                cbrFiles = cbrFiles.Where(f => !skipPaths.Contains(f)).ToList();
+                comicFolders = comicFolders.Where(f => !skipPaths.Contains(f)).ToList();
+                alreadyImported = before - cbrFiles.Count - comicFolders.Count;
+            }
+
+            if (alreadyImported > 0)
+            {
+                progress?.Report($"Skipping {alreadyImported} item(s) already in the library.");
+            }
 
             int total = cbrFiles.Count + comicFolders.Count;
             int current = 0;
@@ -89,36 +102,59 @@ namespace ComicBookCollector
             return comicBooks;
         }
 
-        private List<string> GetComicFolders(string rootPath)
+        /// <summary>
+        /// Single pass over the tree: collects CBR/CBZ files, and folders holding at least 3 images
+        /// (to avoid picking up folders with just a cover image).
+        /// </summary>
+        private static (List<string> Archives, List<string> ComicFolders) FindComicSources(string rootPath)
         {
+            var archives = new List<string>();
             var comicFolders = new List<string>();
+            var options = new EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = true };
 
-            try
+            var pending = new Stack<string>();
+            pending.Push(rootPath);
+
+            while (pending.Count > 0)
             {
-                // Get all subdirectories
-                var directories = Directory.GetDirectories(rootPath, "*", SearchOption.AllDirectories);
+                string dir = pending.Pop();
+                int imageCount = 0;
 
-                foreach (var dir in directories)
+                try
                 {
-                    // Check if folder contains image files directly
-                    var imageFiles = Directory.GetFiles(dir, "*.*", SearchOption.TopDirectoryOnly)
-                        .Where(f => IsImageFile(Path.GetFileName(f)))
-                        .ToList();
+                    foreach (var file in Directory.EnumerateFiles(dir, "*", options))
+                    {
+                        string ext = Path.GetExtension(file);
+                        if (ext.Equals(".cbr", StringComparison.OrdinalIgnoreCase) || ext.Equals(".cbz", StringComparison.OrdinalIgnoreCase))
+                        {
+                            archives.Add(file);
+                        }
+                        else if (imageCount < 3 && ImageHelpers.IsImageFile(file))
+                        {
+                            imageCount++;
+                        }
+                    }
 
-                    // Consider it a comic folder if it has at least 3 image files
-                    // (to avoid accidentally picking up folders with just a cover image)
-                    if (imageFiles.Count >= 3)
+                    // The root folder itself is not treated as a comic (same as before)
+                    if (imageCount >= 3 && !string.Equals(dir, rootPath, StringComparison.OrdinalIgnoreCase))
                     {
                         comicFolders.Add(dir);
                     }
+
+                    foreach (var subDir in Directory.EnumerateDirectories(dir, "*", options))
+                    {
+                        pending.Push(subDir);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DebugLogger.LogException($"Scanning {dir}", ex);
                 }
             }
-            catch (Exception ex)
-            {
-                DebugLogger.LogException("Scanning for comic folders", ex);
-            }
 
-            return comicFolders;
+            archives.Sort(StringComparer.OrdinalIgnoreCase);
+            comicFolders.Sort(StringComparer.OrdinalIgnoreCase);
+            return (archives, comicFolders);
         }
 
         public async Task<ComicBook?> ExtractComicInfoFromFolderAsync(string folderPath)
@@ -301,11 +337,7 @@ namespace ComicBookCollector
             return thumbnailPath;
         }
 
-        private bool IsImageFile(string fileName)
-        {
-            string ext = Path.GetExtension(fileName).ToLower();
-            return ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".gif" || ext == ".webp";
-        }
+        private static bool IsImageFile(string fileName) => ImageHelpers.IsImageFile(fileName);
 
         private (string Title, int IssueNumber, string Publisher, int Year) ParseComicFileName(string fileName)
         {

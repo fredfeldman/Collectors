@@ -1,4 +1,4 @@
-using System.IO.Hashing;
+﻿using System.IO.Hashing;
 using System.Security.Cryptography;
 
 namespace ComicBookCollector
@@ -9,32 +9,22 @@ namespace ComicBookCollector
     /// </summary>
     public class FileHashService
     {
+        private const int HashBufferSize = 1024 * 1024;
+
         /// <summary>
-        /// Compute xxHash64 for a file (very fast, non-cryptographic)
+        /// Compute xxHash64 for a file (very fast, non-cryptographic).
+        /// The file is streamed, so memory use stays constant regardless of file size.
         /// </summary>
-        public static async Task<string> ComputeFileHashAsync(string filePath)
+        public static Task<string> ComputeFileHashAsync(string filePath)
         {
             if (!File.Exists(filePath))
                 throw new FileNotFoundException("File not found", filePath);
 
-            try
-            {
-                return await Task.Run(() =>
-                {
-                    var fileBytes = File.ReadAllBytes(filePath);
-                    var hashBytes = XxHash64.Hash(fileBytes);
-                    return Convert.ToHexString(hashBytes);
-                });
-            }
-            catch (Exception ex)
-            {
-                DebugLogger.LogException($"Error computing hash for {filePath}", ex);
-                throw;
-            }
+            return Task.Run(() => ComputeFileHash(filePath));
         }
 
         /// <summary>
-        /// Compute xxHash64 synchronously for a file
+        /// Compute xxHash64 synchronously for a file (streamed, constant memory)
         /// </summary>
         public static string ComputeFileHash(string filePath)
         {
@@ -43,9 +33,11 @@ namespace ComicBookCollector
 
             try
             {
-                var fileBytes = File.ReadAllBytes(filePath);
-                var hashBytes = XxHash64.Hash(fileBytes);
-                return Convert.ToHexString(hashBytes);
+                using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                    HashBufferSize, FileOptions.SequentialScan);
+                var hasher = new XxHash64();
+                hasher.Append(stream);
+                return Convert.ToHexString(hasher.GetCurrentHash());
             }
             catch (Exception ex)
             {

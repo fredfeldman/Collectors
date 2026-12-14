@@ -1,14 +1,28 @@
-using SharpCompress.Archives;
+﻿using SharpCompress.Archives;
 using SharpCompress.Common;
-using SkiaSharp;
 
 namespace ComicBookCollector
 {
     public partial class ComicReaderForm : Form
     {
+        /// <summary>
+        /// One page of the comic: either still-compressed image bytes (from an archive)
+        /// or a file path (folder comics). Pages are decoded only when needed.
+        /// </summary>
+        private sealed class PageSource
+        {
+            public string Name { get; init; } = string.Empty;
+            public byte[]? Bytes { get; init; }
+            public string? FilePath { get; init; }
+        }
+
+        // How many pages either side of the current one stay decoded
+        private const int DecodeWindow = 1;
+
         private ComicBook _comic;
-        private List<string> _imageFiles = new();
-        private List<Image> _loadedImages = new();
+        private List<PageSource> _pages = new();
+        private readonly Dictionary<int, Image> _decodedPages = new();
+        private readonly Dictionary<int, Task<Image?>> _pendingDecodes = new();
         private int _currentPage = 0;
         private List<ComicBook>? _comicList;
         private int _currentComicIndex = -1;
@@ -26,55 +40,11 @@ namespace ComicBookCollector
             LoadComicPages();
         }
 
-        private Image? LoadImageFromStream(Stream stream, string fileName)
+        private void LoadComicPages(bool startAtLastPage = false)
         {
-            try
-            {
-                // Check if it's a WebP file by extension or by trying SkiaSharp first for all formats
-                string ext = Path.GetExtension(fileName).ToLower();
+            // Release the previous comic's pages (when moving to the next/previous comic)
+            ReleasePages();
 
-                if (ext == ".webp")
-                {
-                    // Use SkiaSharp for WebP
-                    using var skBitmap = SKBitmap.Decode(stream);
-                    if (skBitmap == null)
-                    {
-                        DebugLogger.Log($"SkiaSharp failed to decode WebP: {fileName}");
-                        return null;
-                    }
-
-                    // Convert SKBitmap to System.Drawing.Bitmap
-                    var bitmap = new Bitmap(skBitmap.Width, skBitmap.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                    var bmpData = bitmap.LockBits(
-                        new Rectangle(0, 0, bitmap.Width, bitmap.Height),
-                        System.Drawing.Imaging.ImageLockMode.WriteOnly,
-                        bitmap.PixelFormat);
-
-                    // Copy pixels from SKBitmap to Bitmap
-                    IntPtr ptr = skBitmap.GetPixels();
-                    int bytes = skBitmap.Width * skBitmap.Height * 4;
-                    byte[] pixelData = new byte[bytes];
-                    System.Runtime.InteropServices.Marshal.Copy(ptr, pixelData, 0, bytes);
-                    System.Runtime.InteropServices.Marshal.Copy(pixelData, 0, bmpData.Scan0, bytes);
-
-                    bitmap.UnlockBits(bmpData);
-                    return bitmap;
-                }
-                else
-                {
-                    // Use standard Image.FromStream for other formats (jpg, png, bmp, gif)
-                    return Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: true);
-                }
-            }
-            catch (Exception ex)
-            {
-                DebugLogger.LogException($"Error loading image {fileName}", ex);
-                return null;
-            }
-        }
-
-        private void LoadComicPages()
-        {
             try
             {
                 if (string.IsNullOrEmpty(_comic.FilePath))
@@ -87,7 +57,7 @@ namespace ComicBookCollector
 
                 // Check if FilePath is a directory (folder-based comic) or file (archive)
                 bool isFolder = Directory.Exists(_comic.FilePath);
-                bool isFile = File.Exists(_comic.FilePath);
+                bool isFile = !isFolder && File.Exists(_comic.FilePath);
 
                 if (!isFolder && !isFile)
                 {
@@ -97,13 +67,29 @@ namespace ComicBookCollector
                     return;
                 }
 
-                if (isFolder)
+                int readErrors = isFolder ? LoadPagesFromFolder() : LoadPagesFromArchive();
+
+                if (_pages.Count == 0)
                 {
-                    LoadPagesFromFolder();
+                    MessageBox.Show(
+                        isFolder ? "No images found in the folder." : "No images found in the comic file.",
+                        "No Valid Images",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                    Close();
+                    return;
                 }
-                else
+
+                DisplayPage(startAtLastPage ? _pages.Count - 1 : 0);
+
+                if (readErrors > 0)
                 {
-                    LoadPagesFromArchive();
+                    MessageBox.Show(
+                        $"Comic loaded with {_pages.Count} page(s).\n\n" +
+                        $"Warning: {readErrors} image(s) could not be read from the comic file.",
+                        "Comic Loaded with Warnings",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
                 }
             }
             catch (Exception ex)
@@ -114,79 +100,21 @@ namespace ComicBookCollector
             }
         }
 
-        private void LoadPagesFromFolder()
+        private int LoadPagesFromFolder()
         {
             DebugLogger.Log($"Loading pages from folder: {_comic.FilePath}");
 
-            // Get all image files from the folder
-            var imageFiles = Directory.GetFiles(_comic.FilePath, "*.*", SearchOption.TopDirectoryOnly)
-                .Where(f => IsImageFile(Path.GetFileName(f)))
+            // Only list the files here; each page is read and decoded when it is shown
+            _pages = Directory.EnumerateFiles(_comic.FilePath, "*", SearchOption.TopDirectoryOnly)
+                .Where(ImageHelpers.IsImageFile)
                 .OrderBy(f => f, new NaturalStringComparer())
+                .Select(f => new PageSource { Name = Path.GetFileName(f), FilePath = f })
                 .ToList();
 
-            int successCount = 0;
-            int errorCount = 0;
-
-            foreach (var imagePath in imageFiles)
-            {
-                try
-                {
-                    var loadedImage = LoadImageFromFile(imagePath);
-
-                    if (loadedImage == null)
-                    {
-                        DebugLogger.Log($"Failed to load image: {Path.GetFileName(imagePath)}");
-                        errorCount++;
-                        continue;
-                    }
-
-                    // Validate the image has valid dimensions
-                    if (loadedImage.Width <= 0 || loadedImage.Height <= 0)
-                    {
-                        DebugLogger.Log($"Skipping invalid dimensions image: {Path.GetFileName(imagePath)}");
-                        loadedImage.Dispose();
-                        errorCount++;
-                        continue;
-                    }
-
-                    _loadedImages.Add(loadedImage);
-                    successCount++;
-                }
-                catch (Exception ex)
-                {
-                    DebugLogger.LogException($"Error loading image {Path.GetFileName(imagePath)}", ex);
-                    errorCount++;
-                }
-            }
-
-            if (_loadedImages.Count > 0)
-            {
-                DisplayPage(0);
-
-                if (errorCount > 0)
-                {
-                    MessageBox.Show(
-                        $"Comic loaded with {successCount} page(s).\n\n" +
-                        $"Warning: {errorCount} image(s) could not be loaded (corrupted or invalid format).",
-                        "Comic Loaded with Warnings",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning);
-                }
-            }
-            else
-            {
-                MessageBox.Show(
-                    imageFiles.Count > 0 
-                        ? "All images in the folder are corrupted or in an unsupported format." 
-                        : "No images found in the folder.", 
-                    "No Valid Images", 
-                    MessageBoxButtons.OK, 
-                    MessageBoxIcon.Error);
-                Close();
-            }
+            return 0;
         }
 
-        private void LoadPagesFromArchive()
+        private int LoadPagesFromArchive()
         {
             DebugLogger.Log($"Loading pages from archive: {_comic.FilePath}");
 
@@ -194,11 +122,13 @@ namespace ComicBookCollector
             using var archive = ArchiveFactory.Open(stream);
 
             var imageEntries = archive.Entries
-                .Where(e => !e.IsDirectory && IsImageFile(e.Key ?? string.Empty))
+                .Where(e => !e.IsDirectory && ImageHelpers.IsImageFile(e.Key ?? string.Empty))
                 .OrderBy(e => e.Key, new NaturalStringComparer())
                 .ToList();
 
-            int successCount = 0;
+            // Keep the pages compressed (roughly the archive's size) instead of fully decoded bitmaps
+            // (tens of MB each). Entries are read in order, which also suits solid RAR archives.
+            var pages = new List<PageSource>(imageEntries.Count);
             int errorCount = 0;
 
             foreach (var entry in imageEntries)
@@ -206,144 +136,148 @@ namespace ComicBookCollector
                 try
                 {
                     using var entryStream = entry.OpenEntryStream();
-                    var ms = new MemoryStream();
+                    using var ms = entry.Size > 0 && entry.Size < int.MaxValue
+                        ? new MemoryStream((int)entry.Size)
+                        : new MemoryStream();
                     entryStream.CopyTo(ms);
-                    ms.Position = 0;
 
-                    // Validate the stream has data
                     if (ms.Length == 0)
                     {
                         DebugLogger.Log($"Skipping empty image: {entry.Key}");
                         errorCount++;
-                        ms.Dispose();
                         continue;
                     }
 
-                    // Try to create the image with error handling
-                    try
-                    {
-                        var loadedImage = LoadImageFromStream(ms, entry.Key ?? "unknown");
-
-                        if (loadedImage == null)
-                        {
-                            DebugLogger.Log($"Failed to load image: {entry.Key}");
-                            errorCount++;
-                            ms.Dispose();
-                            continue;
-                        }
-
-                        // Validate the image has valid dimensions
-                        if (loadedImage.Width <= 0 || loadedImage.Height <= 0)
-                        {
-                            DebugLogger.Log($"Skipping invalid dimensions image: {entry.Key}");
-                            loadedImage.Dispose();
-                            errorCount++;
-                            ms.Dispose();
-                            continue;
-                        }
-
-                        _loadedImages.Add(loadedImage);
-                        successCount++;
-                    }
-                    catch (ArgumentException ex)
-                    {
-                        DebugLogger.LogException($"Invalid image format in {entry.Key}", ex);
-                        errorCount++;
-                    }
-                    finally
-                    {
-                        ms.Dispose();
-                    }
+                    pages.Add(new PageSource { Name = entry.Key ?? "unknown", Bytes = ms.ToArray() });
                 }
                 catch (Exception ex)
                 {
-                    DebugLogger.LogException($"Error loading image {entry.Key}", ex);
+                    DebugLogger.LogException($"Error reading image {entry.Key}", ex);
                     errorCount++;
                 }
             }
 
-            if (_loadedImages.Count > 0)
-            {
-                DisplayPage(0);
-
-                if (errorCount > 0)
-                {
-                    MessageBox.Show(
-                        $"Comic loaded with {successCount} page(s).\n\n" +
-                        $"Warning: {errorCount} image(s) could not be loaded (corrupted or invalid format).",
-                        "Comic Loaded with Warnings",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning);
-                }
-            }
-            else
-            {
-                MessageBox.Show(
-                    imageEntries.Count > 0 
-                        ? "All images in the comic file are corrupted or in an unsupported format." 
-                        : "No images found in the comic file.", 
-                    "No Valid Images", 
-                    MessageBoxButtons.OK, 
-                    MessageBoxIcon.Error);
-                Close();
-            }
+            _pages = pages;
+            return errorCount;
         }
 
-        private Image? LoadImageFromFile(string filePath)
+        // Thread-safe: decodes one page into a self-contained image
+        private static Image? DecodePage(PageSource page)
         {
             try
             {
-                string ext = Path.GetExtension(filePath).ToLower();
-
-                if (ext == ".webp")
-                {
-                    // Use SkiaSharp for WebP
-                    using var skBitmap = SKBitmap.Decode(filePath);
-                    if (skBitmap == null)
-                    {
-                        DebugLogger.Log($"SkiaSharp failed to decode WebP: {filePath}");
-                        return null;
-                    }
-
-                    // Convert SKBitmap to System.Drawing.Bitmap
-                    var bitmap = new Bitmap(skBitmap.Width, skBitmap.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                    var bmpData = bitmap.LockBits(
-                        new Rectangle(0, 0, bitmap.Width, bitmap.Height),
-                        System.Drawing.Imaging.ImageLockMode.WriteOnly,
-                        bitmap.PixelFormat);
-
-                    IntPtr ptr = skBitmap.GetPixels();
-                    int bytes = skBitmap.Width * skBitmap.Height * 4;
-                    byte[] pixelData = new byte[bytes];
-                    System.Runtime.InteropServices.Marshal.Copy(ptr, pixelData, 0, bytes);
-                    System.Runtime.InteropServices.Marshal.Copy(pixelData, 0, bmpData.Scan0, bytes);
-
-                    bitmap.UnlockBits(bmpData);
-                    return bitmap;
-                }
-                else
-                {
-                    // Use standard Image.FromFile for other formats
-                    return Image.FromFile(filePath);
-                }
+                byte[] bytes = page.Bytes ?? File.ReadAllBytes(page.FilePath!);
+                return ImageHelpers.DecodeToImage(bytes, page.Name);
             }
             catch (Exception ex)
             {
-                DebugLogger.LogException($"Error loading image file {filePath}", ex);
+                DebugLogger.LogException($"Error decoding page {page.Name}", ex);
                 return null;
             }
         }
 
+        private Image? GetDecodedPage(int pageIndex)
+        {
+            if (_decodedPages.TryGetValue(pageIndex, out var image))
+                return image;
+
+            Image? decoded;
+            if (_pendingDecodes.Remove(pageIndex, out var pending))
+            {
+                // Prefetch already started: wait for it (it runs on the thread pool, so this cannot deadlock)
+                decoded = pending.GetAwaiter().GetResult();
+            }
+            else
+            {
+                decoded = DecodePage(_pages[pageIndex]);
+            }
+
+            if (decoded != null)
+            {
+                _decodedPages[pageIndex] = decoded;
+            }
+            return decoded;
+        }
+
+        private void PrefetchPage(int pageIndex)
+        {
+            if (pageIndex < 0 || pageIndex >= _pages.Count ||
+                _decodedPages.ContainsKey(pageIndex) || _pendingDecodes.ContainsKey(pageIndex))
+                return;
+
+            var page = _pages[pageIndex];
+            _pendingDecodes[pageIndex] = Task.Run(() => DecodePage(page));
+        }
+
+        // Dispose decoded pages (and abandon prefetches) outside the window around the current page
+        private void TrimDecodedPages(int centerPage)
+        {
+            foreach (var index in _decodedPages.Keys.Where(i => Math.Abs(i - centerPage) > DecodeWindow).ToList())
+            {
+                var image = _decodedPages[index];
+                if (!ReferenceEquals(pictureBoxPage.Image, image))
+                {
+                    image.Dispose();
+                    _decodedPages.Remove(index);
+                }
+            }
+
+            foreach (var index in _pendingDecodes.Keys.Where(i => Math.Abs(i - centerPage) > DecodeWindow).ToList())
+            {
+                DisposeWhenDone(_pendingDecodes[index]);
+                _pendingDecodes.Remove(index);
+            }
+        }
+
+        private static void DisposeWhenDone(Task<Image?> task)
+        {
+            task.ContinueWith(t =>
+            {
+                if (t.Status == TaskStatus.RanToCompletion)
+                    t.Result?.Dispose();
+            }, TaskScheduler.Default);
+        }
+
+        private void ReleasePages()
+        {
+            pictureBoxPage.Image = null;
+
+            foreach (var image in _decodedPages.Values)
+            {
+                image.Dispose();
+            }
+            _decodedPages.Clear();
+
+            foreach (var pending in _pendingDecodes.Values)
+            {
+                DisposeWhenDone(pending);
+            }
+            _pendingDecodes.Clear();
+
+            _pages = new List<PageSource>();
+            _currentPage = 0;
+        }
+
         private void DisplayPage(int pageIndex)
         {
-            if (pageIndex < 0 || pageIndex >= _loadedImages.Count)
+            if (pageIndex < 0 || pageIndex >= _pages.Count)
                 return;
 
             _currentPage = pageIndex;
-            pictureBoxPage.Image = _loadedImages[_currentPage];
-            lblPageNumber.Text = $"Page {_currentPage + 1} of {_loadedImages.Count}";
+            var image = GetDecodedPage(pageIndex);
+            pictureBoxPage.Image = image;
+
+            lblPageNumber.Text = image != null
+                ? $"Page {_currentPage + 1} of {_pages.Count}"
+                : $"Page {_currentPage + 1} of {_pages.Count} (could not be loaded)";
             btnPrevious.Enabled = _currentPage > 0;
-            btnNext.Enabled = _currentPage < _loadedImages.Count - 1;
+            btnNext.Enabled = _currentPage < _pages.Count - 1;
+
+            TrimDecodedPages(pageIndex);
+
+            // Decode the neighbours in the background so turning the page is instant
+            PrefetchPage(pageIndex + 1);
+            PrefetchPage(pageIndex - 1);
         }
 
         private void btnPrevious_Click(object sender, EventArgs e)
@@ -356,7 +290,7 @@ namespace ComicBookCollector
 
         private void btnNext_Click(object sender, EventArgs e)
         {
-            if (_currentPage < _loadedImages.Count - 1)
+            if (_currentPage < _pages.Count - 1)
             {
                 DisplayPage(_currentPage + 1);
             }
@@ -374,7 +308,7 @@ namespace ComicBookCollector
 
         private void btnLastPage_Click(object sender, EventArgs e)
         {
-            DisplayPage(_loadedImages.Count - 1);
+            DisplayPage(_pages.Count - 1);
         }
 
         private void ComicReaderForm_KeyDown(object sender, KeyEventArgs e)
@@ -421,7 +355,7 @@ namespace ComicBookCollector
             else if (e.Delta < 0)
             {
                 // Scroll down - go to next page or next comic
-                if (_currentPage < _loadedImages.Count - 1)
+                if (_currentPage < _pages.Count - 1)
                 {
                     DisplayPage(_currentPage + 1);
                 }
@@ -451,33 +385,23 @@ namespace ComicBookCollector
             _comic = _comicList[_currentComicIndex];
 
             // Load the comic and go to the last page
-            LoadComicPages();
-            if (_loadedImages.Count > 0)
-            {
-                DisplayPage(_loadedImages.Count - 1);
-            }
-        }
-
-        private bool IsImageFile(string fileName)
-        {
-            string ext = Path.GetExtension(fileName).ToLower();
-            return ext == ".jpg" || ext == ".jpeg" || ext == ".png" || 
-                   ext == ".bmp" || ext == ".gif" || ext == ".webp";
+            LoadComicPages(startAtLastPage: true);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            foreach (var image in _loadedImages)
-            {
-                image.Dispose();
-            }
-            _loadedImages.Clear();
+            ReleasePages();
             base.OnFormClosing(e);
         }
     }
 
     public class NaturalStringComparer : IComparer<string>
     {
+        /// <summary>
+        /// Compares strings with digit runs ordered by numeric value ("page2" &lt; "page10").
+        /// Digit runs are compared without parsing, so arbitrarily long numbers cannot overflow
+        /// and no substrings are allocated.
+        /// </summary>
         public int Compare(string? x, string? y)
         {
             if (x == null && y == null) return 0;
@@ -487,16 +411,22 @@ namespace ComicBookCollector
             int x1 = 0, y1 = 0;
             while (x1 < x.Length && y1 < y.Length)
             {
-                if (char.IsDigit(x[x1]) && char.IsDigit(y[y1]))
+                if (char.IsAsciiDigit(x[x1]) && char.IsAsciiDigit(y[y1]))
                 {
                     int x2 = x1, y2 = y1;
-                    while (x2 < x.Length && char.IsDigit(x[x2])) x2++;
-                    while (y2 < y.Length && char.IsDigit(y[y2])) y2++;
+                    while (x2 < x.Length && char.IsAsciiDigit(x[x2])) x2++;
+                    while (y2 < y.Length && char.IsAsciiDigit(y[y2])) y2++;
 
-                    int xNum = int.Parse(x.Substring(x1, x2 - x1));
-                    int yNum = int.Parse(y.Substring(y1, y2 - y1));
+                    // Ignore leading zeros, then the longer run is the larger number
+                    int xs = x1, ys = y1;
+                    while (xs < x2 - 1 && x[xs] == '0') xs++;
+                    while (ys < y2 - 1 && y[ys] == '0') ys++;
 
-                    if (xNum != yNum) return xNum.CompareTo(yNum);
+                    int xLen = x2 - xs, yLen = y2 - ys;
+                    if (xLen != yLen) return xLen.CompareTo(yLen);
+
+                    int digits = x.AsSpan(xs, xLen).SequenceCompareTo(y.AsSpan(ys, yLen));
+                    if (digits != 0) return digits;
 
                     x1 = x2;
                     y1 = y2;
