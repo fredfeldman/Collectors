@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Windows.Media.Imaging;
 
 namespace ComicBookCollector
 {
@@ -134,9 +135,9 @@ namespace ComicBookCollector
 
         /// <summary>
         /// Try to load a cached thumbnail from disk.
-        /// Returns a self-contained image (safe to use from any thread), or null on a cache miss.
+        /// Returns a frozen bitmap (safe to use from any thread), or null on a cache miss.
         /// </summary>
-        public Image? TryGetFromCache(string sourceFilePath, int width, int height)
+        public BitmapSource? TryGetFromCache(string sourceFilePath, int width, int height)
         {
             string? cachePath = GetCachePath(sourceFilePath, width, height);
             if (cachePath == null)
@@ -149,7 +150,7 @@ namespace ComicBookCollector
                     return null;
 
                 byte[] bytes = File.ReadAllBytes(cachePath);
-                var image = ImageHelpers.DecodeToImage(bytes, cachePath);
+                var image = ImageHelpers.DecodeToBitmapSource(bytes);
 
                 // Approximate LRU: refresh the timestamp occasionally instead of writing on every hit
                 if (image != null && DateTime.UtcNow - cacheFile.LastWriteTimeUtc > TouchInterval)

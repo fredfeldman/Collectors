@@ -1,10 +1,11 @@
-using System.Drawing.Imaging;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using SkiaSharp;
 
 namespace ComicBookCollector
 {
     /// <summary>
-    /// Shared, thread-safe image helpers. Every Image returned here owns its pixels
+    /// Shared, thread-safe image helpers. Every bitmap returned here owns its pixels and is frozen
     /// (no dependency on a still-open stream), so it can be created on a worker thread
     /// and handed to the UI thread.
     /// </summary>
@@ -22,50 +23,94 @@ namespace ComicBookCollector
             string.Equals(Path.GetExtension(fileName), ".webp", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
-        /// Copies an SKBitmap into a new GDI+ bitmap without an intermediate managed buffer.
-        /// Skia draws straight into the locked GDI+ pixels, which also handles stride and color type.
+        /// Copies an SKBitmap into a new frozen WPF bitmap (premultiplied BGRA). Frozen bitmaps can be
+        /// created on a worker thread and used on the UI thread.
         /// </summary>
-        public static Bitmap ToGdiBitmap(SKBitmap source)
+        public static BitmapSource ToBitmapSource(SKBitmap source)
         {
-            var bitmap = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppPArgb);
-            var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.WriteOnly, bitmap.PixelFormat);
-            try
+            if (source.ColorType == SKColorType.Bgra8888 && source.AlphaType == SKAlphaType.Premul)
+                return CreateFrozen(source);
+
+            var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using var converted = new SKBitmap(info);
+            using (var canvas = new SKCanvas(converted))
             {
-                var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-                using var target = new SKBitmap();
-                target.InstallPixels(info, data.Scan0, data.Stride);
-                using var canvas = new SKCanvas(target);
                 canvas.Clear(SKColors.Transparent);
                 canvas.DrawBitmap(source, 0, 0);
                 canvas.Flush();
             }
-            finally
-            {
-                bitmap.UnlockBits(data);
-            }
+            return CreateFrozen(converted);
+        }
+
+        private static BitmapSource CreateFrozen(SKBitmap bgra)
+        {
+            var bitmap = BitmapSource.Create(bgra.Width, bgra.Height, 96, 96, PixelFormats.Pbgra32, null,
+                bgra.GetPixels(), bgra.RowBytes * bgra.Height, bgra.RowBytes);
+            bitmap.Freeze();
             return bitmap;
         }
 
         /// <summary>
-        /// Decodes encoded image bytes into a self-contained, fully decoded GDI+ image.
+        /// Decodes encoded image bytes (JPEG, PNG, BMP, GIF, WebP) into a self-contained, frozen bitmap.
         /// </summary>
-        public static Image? DecodeToImage(byte[] bytes, string fileNameHint)
+        public static BitmapSource? DecodeToBitmapSource(byte[] bytes)
         {
             if (bytes.Length == 0)
                 return null;
 
-            if (IsWebP(fileNameHint))
-            {
-                using var skBitmap = SKBitmap.Decode(bytes);
-                return skBitmap == null ? null : ToGdiBitmap(skBitmap);
-            }
-
-            using var ms = new MemoryStream(bytes, writable: false);
-            using var temp = Image.FromStream(ms, useEmbeddedColorManagement: false, validateImageData: false);
-            if (temp.Width <= 0 || temp.Height <= 0)
+            using var skBitmap = SKBitmap.Decode(bytes);
+            if (skBitmap == null || skBitmap.Width <= 0 || skBitmap.Height <= 0)
                 return null;
-            // Copying forces the decode now (GDI+ decodes lazily) and detaches the image from the stream.
-            return new Bitmap(temp);
+            return ToBitmapSource(skBitmap);
+        }
+
+        /// <summary>
+        /// Decodes an image file into a frozen bitmap, or null if it cannot be read.
+        /// </summary>
+        public static BitmapSource? LoadBitmapSource(string path)
+        {
+            try
+            {
+                return File.Exists(path) ? DecodeToBitmapSource(File.ReadAllBytes(path)) : null;
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.LogException($"Loading image {path}", ex);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Decodes an image file scaled to fit the box into a frozen bitmap, or null if it cannot be read.
+        /// </summary>
+        public static BitmapSource? LoadScaledBitmapSource(string path, int maxWidth, int maxHeight)
+        {
+            try
+            {
+                if (!File.Exists(path))
+                    return null;
+                using var scaled = DecodeScaledToFit(path, maxWidth, maxHeight);
+                return scaled == null ? null : ToBitmapSource(scaled);
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.LogException($"Loading image {path}", ex);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Reads the width and height of an encoded image without decoding its pixels.
+        /// </summary>
+        public static bool TryGetDimensions(Stream stream, out int width, out int height)
+        {
+            width = height = 0;
+            using var codec = SKCodec.Create(stream);
+            if (codec == null)
+                return false;
+            width = codec.Info.Width;
+            height = codec.Info.Height;
+            return true;
         }
 
         /// <summary>

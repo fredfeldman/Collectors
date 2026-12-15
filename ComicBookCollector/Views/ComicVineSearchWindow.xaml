@@ -1,0 +1,63 @@
+<Window x:Class="ComicBookCollector.ComicVineSearchWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Search Comic Vine"
+        Width="680" Height="560" MinWidth="480" MinHeight="360"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner">
+    <Grid Margin="{StaticResource DialogPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Text="Search Comic Vine for comic metadata:" Margin="0,0,0,8" />
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="txtSearch" Grid.Column="0"
+                     ToolTip="Enter comic title (e.g., &quot;Amazing Spider-Man 1&quot;)" />
+            <TextBlock Grid.Column="0" IsHitTestVisible="False" Margin="12,0,0,0" VerticalAlignment="Center"
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                       Text="Enter comic title (e.g., &quot;Amazing Spider-Man 1&quot;)">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Text, ElementName=txtSearch}" Value="">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <Button x:Name="btnSearch" Grid.Column="1" Content="Search" MinWidth="100" Margin="8,0,0,0"
+                    IsDefault="True" Click="BtnSearch_Click" />
+        </Grid>
+
+        <ProgressBar x:Name="progressBar" Grid.Row="2" IsIndeterminate="True" Height="4"
+                     Margin="0,8,0,0" Visibility="Collapsed" />
+
+        <TextBlock x:Name="lblStatus" Grid.Row="3" Margin="0,8,0,8"
+                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+        <ListBox x:Name="lstResults" Grid.Row="4"
+                 BorderThickness="1" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                 SelectionChanged="LstResults_SelectionChanged"
+                 MouseDoubleClick="LstResults_MouseDoubleClick" />
+
+        <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <Button x:Name="btnSelect" Content="Select" MinWidth="100" IsEnabled="False"
+                    Style="{StaticResource AccentButtonStyle}" Click="BtnSelect_Click" />
+            <Button Content="Cancel" MinWidth="100" Margin="8,0,0,0" IsCancel="True" />
+        </StackPanel>
+    </Grid>
+</Window>

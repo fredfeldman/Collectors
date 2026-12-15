@@ -1,6 +1,6 @@
 # Comic Book Collector
 
-A Windows Forms application for managing your comic book collection with thumbnail display, CBR/CBZ import, and metadata storage.
+A WPF application (Fluent theme) for managing your comic book collection with thumbnail display, CBR/CBZ import, and metadata storage.
 
 ## Features
 
@@ -254,7 +254,8 @@ The importer will attempt to extract:
 
 ## Technical Details
 
-- **Framework**: .NET 8 (Windows Forms)
+- **Framework**: .NET 10 (WPF with the built-in Fluent theme; follows the Windows light/dark setting)
+- **Imaging**: SkiaSharp decoding into frozen WPF bitmaps; thumbnails use a memory LRU plus a disk cache
 - **Database**: SQLite with Entity Framework Core 8.0
 - **Archive Support**: SharpCompress library for CBR (RAR) and CBZ (ZIP) files
 - **Supported Image Formats**: JPG, JPEG, PNG, BMP, GIF, WEBP

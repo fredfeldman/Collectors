@@ -114,7 +114,7 @@ namespace ComicBookCollector
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Failed to save settings: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Dialogs.Error(null, $"Failed to save settings: {ex.Message}", "Error");
             }
         }
 
@@ -136,7 +136,7 @@ namespace ComicBookCollector
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Failed to save settings: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Dialogs.Error(null, $"Failed to save settings: {ex.Message}", "Error");
             }
         }
     }

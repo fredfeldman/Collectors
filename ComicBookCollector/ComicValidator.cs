@@ -116,12 +116,17 @@ namespace ComicBookCollector
                             continue;
                         }
 
-                        // Try to load as image
+                        // Try to decode the image (fully, so truncated/corrupt data is caught)
                         try
                         {
-                            using var tempImage = Image.FromStream(ms, useEmbeddedColorManagement: false, validateImageData: true);
-                            
-                            if (tempImage.Width <= 0 || tempImage.Height <= 0)
+                            using var tempImage = SkiaSharp.SKBitmap.Decode(ms);
+
+                            if (tempImage == null)
+                            {
+                                result.CorruptedImages++;
+                                result.Warnings.Add($"Invalid image format: {entry.Key}");
+                            }
+                            else if (tempImage.Width <= 0 || tempImage.Height <= 0)
                             {
                                 result.CorruptedImages++;
                                 result.Warnings.Add($"Invalid dimensions: {entry.Key} ({tempImage.Width}x{tempImage.Height})");
@@ -136,11 +141,6 @@ namespace ComicBookCollector
                                     result.Warnings.Add($"Very large image: {entry.Key} ({tempImage.Width}x{tempImage.Height}) may cause memory issues");
                                 }
                             }
-                        }
-                        catch (ArgumentException ex)
-                        {
-                            result.CorruptedImages++;
-                            result.Warnings.Add($"Invalid image format: {entry.Key} - {ex.Message}");
                         }
                         catch (OutOfMemoryException)
                         {
@@ -177,8 +177,9 @@ namespace ComicBookCollector
                     {
                         try
                         {
-                            using var coverImage = Image.FromFile(comic.CoverImagePath);
-                            if (coverImage.Width <= 0 || coverImage.Height <= 0)
+                            using var coverStream = File.OpenRead(comic.CoverImagePath);
+                            if (!ImageHelpers.TryGetDimensions(coverStream, out int coverWidth, out int coverHeight) ||
+                                coverWidth <= 0 || coverHeight <= 0)
                             {
                                 result.Warnings.Add("Cover image has invalid dimensions");
                             }
