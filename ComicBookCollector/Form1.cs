@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using SkiaSharp;
 using System.Reflection;
 
@@ -83,13 +83,31 @@ namespace ComicBookCollector
         private bool _isLoadingPages = false; // Prevent concurrent page loads
         private int _lastDisplayedPage = -1; // Track which page is currently visible for efficient toggling
 
-        // Cache eviction optimization: Cache the set of in-use cache keys to avoid rebuilding on every thumbnail add
-        private HashSet<string> _inUseCacheKeys = new HashSet<string>();
-        private bool _inUseCacheKeysDirty = true; // Flag to rebuild cache when page cache changes
+        // True once _allComics holds the current query result (all comics, a series, or filtered results)
+        private bool _comicListLoaded = false;
+
+        // Unique-series view: issue count per series title (representative comics live in _allComics)
+        private Dictionary<string, int> _seriesCounts = new Dictionary<string, int>();
+
+        // Incremented whenever the grid is rebuilt; background prefetches from an older generation are discarded
+        private int _viewGeneration = 0;
+        private bool _isClosing = false;
+
+        // Images currently assigned to a PictureBox (reference-counted). These are never evicted/disposed by the LRU.
+        private readonly Dictionary<Image, int> _pinnedImages = new Dictionary<Image, int>(ReferenceEqualityComparer.Instance);
+
+        // Shared UI resources (one instance instead of one per panel)
+        private readonly Dictionary<(float Size, FontStyle Style), Font> _fonts = new Dictionary<(float, FontStyle), Font>();
+        private ContextMenuStrip? _comicContextMenu;
+        private ContextMenuStrip? _seriesContextMenu;
+        private ToolStripMenuItem? _viewSeriesMenuItem;
 
         // Resize handling
         private System.Windows.Forms.Timer? _resizeTimer;
         private Size _lastSize;
+
+        // Zoom slider debouncing
+        private System.Windows.Forms.Timer? _zoomTimer;
 
         /// <summary>
         /// Parameterless constructor for designer support
@@ -145,10 +163,11 @@ namespace ComicBookCollector
             // Load global settings (shared across all libraries)
             _globalSettings = GlobalAppSettings.Load();
 
-            // Initialize disk cache with library-specific path
-            _diskCache = new ThumbnailDiskCache(library.ThumbnailCachePath);
-            var diskCacheStats = _diskCache.GetStatistics();
-            DebugLogger.Log($"Disk cache loaded: {diskCacheStats.TotalFiles} files ({diskCacheStats.TotalSizeMB})");
+            // Initialize disk cache in its own sub-folder. The thumbnail folder itself holds the
+            // extracted cover images, which the cache's cleanup must never touch.
+            _diskCache = new ThumbnailDiskCache(Path.Combine(library.ThumbnailCachePath, "DiskCache"));
+            string legacyCacheDirectory = library.ThumbnailCachePath;
+            Task.Run(() => ThumbnailDiskCache.DeleteLegacyEntries(legacyCacheDirectory));
 
             // Load zoom level from settings
             _thumbnailZoom = _settings.ThumbnailZoomLevel;
@@ -178,6 +197,10 @@ namespace ComicBookCollector
 
             // Add resize event handler
             flowLayoutPanel.Resize += FlowLayoutPanel_Resize;
+
+            // Zoom changes are applied once the slider stops moving
+            _zoomTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            _zoomTimer.Tick += ZoomTimer_Tick;
         }
 
         private void Form1_KeyDown(object? sender, KeyEventArgs e)
@@ -289,9 +312,6 @@ namespace ComicBookCollector
             {
                 DebugLogger.Log($"Page size changed from {oldPageSize} to {_pageSize}, refreshing display");
 
-                // Clear page cache since page contents will change
-                _pageCache.Clear();
-
                 // Try to maintain viewing position by adjusting page number
                 // Calculate which comic index the user is currently viewing (first comic on page)
                 int currentFirstComicIndex = (_currentPage - 1) * oldPageSize;
@@ -328,6 +348,201 @@ namespace ComicBookCollector
             DebugLogger.Log($"Calculated page size: {_pageSize} ({itemsPerRow} per row × {rowsPerPage} rows) at {_thumbnailZoom}% zoom");
         }
 
+        // ===== Grid helpers =====
+
+        private (int Width, int Height) GetThumbnailSize() =>
+            ((int)(160 * _thumbnailZoom / 100.0), (int)(220 * _thumbnailZoom / 100.0));
+
+        private static string GetThumbnailCacheKey(string coverPath, int width, int height) =>
+            $"{coverPath}_{width}x{height}";
+
+        // The unique-series grid shows one representative comic per series
+        private bool IsUniqueSeriesGrid => _currentViewMode == ViewMode.UniqueSeries && _currentSeriesFilter == null;
+
+        private List<ComicBook> GetPageComics(int pageNumber)
+        {
+            int skip = (pageNumber - 1) * _pageSize;
+            if (skip < 0 || skip >= _allComics.Count)
+                return new List<ComicBook>();
+            return _allComics.GetRange(skip, Math.Min(_pageSize, _allComics.Count - skip));
+        }
+
+        // Fonts are shared by all panels (they are not disposed with the labels that use them)
+        private Font GetFont(float size, FontStyle style)
+        {
+            if (!_fonts.TryGetValue((size, style), out var font))
+            {
+                font = new Font("Segoe UI", size, style);
+                _fonts[(size, style)] = font;
+            }
+            return font;
+        }
+
+        /// <summary>
+        /// Removes and disposes every control in the grid and drops the page cache
+        /// (all page-cache controls live in the grid). Disposing a panel unpins its thumbnail.
+        /// </summary>
+        private void ClearFlowPanel()
+        {
+            flowLayoutPanel.SuspendLayout();
+            try
+            {
+                var controls = flowLayoutPanel.Controls.Cast<Control>().ToList();
+                flowLayoutPanel.Controls.Clear();
+                foreach (var control in controls)
+                {
+                    control.Dispose();
+                }
+            }
+            finally
+            {
+                flowLayoutPanel.ResumeLayout(false);
+            }
+
+            foreach (var pageControls in _pageCache.Values)
+            {
+                foreach (var control in pageControls)
+                {
+                    if (!control.IsDisposed)
+                        control.Dispose();
+                }
+            }
+
+            _pageCache.Clear();
+            _lastDisplayedPage = -1;
+        }
+
+        // ===== Thumbnail memory cache =====
+
+        private void AssignThumbnail(PictureBox pictureBox, Image image)
+        {
+            pictureBox.Image = image;
+            _pinnedImages[image] = _pinnedImages.TryGetValue(image, out int count) ? count + 1 : 1;
+            pictureBox.Disposed += (s, e) => UnpinImage(image);
+        }
+
+        private void UnpinImage(Image image)
+        {
+            if (_pinnedImages.TryGetValue(image, out int count))
+            {
+                if (count <= 1)
+                    _pinnedImages.Remove(image);
+                else
+                    _pinnedImages[image] = count - 1;
+            }
+        }
+
+        /// <summary>
+        /// Returns the thumbnail for a cover from the memory cache, creating it if needed. UI thread only.
+        /// </summary>
+        private Image? GetOrCreateThumbnail(string coverPath, int width, int height)
+        {
+            string cacheKey = GetThumbnailCacheKey(coverPath, width, height);
+
+            if (_imageCache.TryGetValue(cacheKey, out var cachedWrapper))
+            {
+                _cacheStats.Hits++;
+                UpdateCacheAccessOrder(cachedWrapper);
+                return cachedWrapper.Image;
+            }
+
+            _cacheStats.Misses++;
+
+            if (!File.Exists(coverPath))
+                return null;
+
+            using var _ = PerformanceProfiler.Instance.Profile("Image.CreateThumbnail");
+            var image = CreateThumbnailOptimized(coverPath, width, height);
+            return image == null ? null : AddToMemoryCache(cacheKey, image);
+        }
+
+        /// <summary>
+        /// Adds a thumbnail to the memory cache and returns the image to use. If the key is already
+        /// cached, the new image is disposed and the cached one is returned. UI thread only.
+        /// </summary>
+        private Image AddToMemoryCache(string cacheKey, Image image)
+        {
+            if (_imageCache.TryGetValue(cacheKey, out var existing))
+            {
+                if (!ReferenceEquals(existing.Image, image))
+                    image.Dispose();
+                return existing.Image;
+            }
+
+            var cachedWrapper = new CachedImage(image);
+            EvictCacheIfNeeded(cachedWrapper.MemorySize);
+
+            cachedWrapper.AccessNode = _cacheAccessOrder.AddLast(cacheKey);
+            _imageCache[cacheKey] = cachedWrapper;
+            _currentCacheMemoryBytes += cachedWrapper.MemorySize;
+            return image;
+        }
+
+        // UI thread: which covers on these comics are not yet in the memory cache
+        private List<(string Path, string Key)> GetMissingThumbnails(IEnumerable<ComicBook> comics, int width, int height)
+        {
+            var missing = new List<(string Path, string Key)>();
+            var seen = new HashSet<string>();
+
+            foreach (var comic in comics)
+            {
+                if (string.IsNullOrEmpty(comic.CoverImagePath))
+                    continue;
+
+                string cacheKey = GetThumbnailCacheKey(comic.CoverImagePath, width, height);
+                if (!_imageCache.ContainsKey(cacheKey) && seen.Add(cacheKey))
+                {
+                    missing.Add((comic.CoverImagePath, cacheKey));
+                }
+            }
+
+            return missing;
+        }
+
+        // Thread-safe: only touches the file system and the (thread-safe) disk cache
+        private List<(string Key, Image Image)> LoadThumbnails(List<(string Path, string Key)> items, int width, int height)
+        {
+            using var _ = PerformanceProfiler.Instance.Profile("Page.PreloadThumbnails");
+
+            var loaded = new System.Collections.Concurrent.ConcurrentBag<(string Key, Image Image)>();
+
+            Parallel.ForEach(items, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, item =>
+            {
+                try
+                {
+                    if (!File.Exists(item.Path))
+                        return;
+
+                    var thumbnail = CreateThumbnailOptimized(item.Path, width, height);
+                    if (thumbnail != null)
+                    {
+                        loaded.Add((item.Key, thumbnail));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DebugLogger.LogException($"Error pre-loading thumbnail for {item.Path}", ex);
+                }
+            });
+
+            return loaded.ToList();
+        }
+
+        private void AddThumbnailsToCache(List<(string Key, Image Image)> loaded)
+        {
+            foreach (var (cacheKey, image) in loaded)
+            {
+                AddToMemoryCache(cacheKey, image);
+            }
+
+            if (loaded.Count > 0 && _globalSettings.VerboseDebugLogging)
+            {
+                DebugLogger.Log($"Pre-loaded {loaded.Count} thumbnails");
+            }
+        }
+
+        // ===== Page cache =====
+
         // Page caching methods for instant navigation
         private void CachePage(int pageNumber)
         {
@@ -336,32 +551,38 @@ namespace ComicBookCollector
             if (pageNumber < 1 || pageNumber > _totalPages || _pageCache.ContainsKey(pageNumber))
                 return;
 
-            int skip = (pageNumber - 1) * _pageSize;
-            var pageComics = _allComics.Skip(skip).Take(_pageSize).ToList();
+            var pageComics = GetPageComics(pageNumber);
+            var (pictureWidth, pictureHeight) = GetThumbnailSize();
 
-            // Pre-load all thumbnails in parallel (much faster)
-            PreloadPageThumbnails(pageComics);
+            // Load any thumbnails not already prefetched (in parallel)
+            var missing = GetMissingThumbnails(pageComics, pictureWidth, pictureHeight);
+            if (missing.Count > 0)
+            {
+                AddThumbnailsToCache(LoadThumbnails(missing, pictureWidth, pictureHeight));
+            }
 
             // Now create UI controls (thumbnails are already cached)
-            var controls = new List<Control>(pageComics.Count); // Pre-size for efficiency
-            int index = skip + 1;
+            var controls = new List<Control>(pageComics.Count);
+            int index = (pageNumber - 1) * _pageSize + 1;
+            bool seriesGrid = IsUniqueSeriesGrid;
 
             foreach (var comic in pageComics)
             {
                 try
                 {
-                    var panel = CreateComicPanel(comic, index);
+                    var panel = seriesGrid
+                        ? CreateSeriesPanel(comic, _seriesCounts.TryGetValue(comic.Title, out int count) ? count : 1, index)
+                        : CreateComicPanel(comic, index);
                     controls.Add(panel);
                 }
                 catch (Exception ex)
                 {
-                    DebugLogger.LogException($"Failed to create panel for comic #{index}: {comic.Title}", ex);
+                    DebugLogger.LogException($"Failed to create panel for #{index}: {comic.Title}", ex);
                 }
                 index++;
             }
 
             _pageCache[pageNumber] = controls;
-            _inUseCacheKeysDirty = true; // Mark cache keys as needing rebuild
 
             // VISIBILITY OPTIMIZATION: Add controls to FlowLayoutPanel immediately but hidden
             // This allows us to toggle visibility instead of Clear/AddRange later
@@ -381,115 +602,38 @@ namespace ComicBookCollector
 
             DebugLogger.Log($"Cached page {pageNumber} with {controls.Count} controls");
 
-            // Clean up old pages outside the 3-page window
-            CleanupPageCache(pageNumber);
-        }
-
-        // Pre-load thumbnails for a page in parallel (significant performance boost)
-        private void PreloadPageThumbnails(List<ComicBook> comics)
-        {
-            using var _ = PerformanceProfiler.Instance.Profile("Page.PreloadThumbnails");
-
-            int pictureWidth = (int)(160 * _thumbnailZoom / 100.0);
-            int pictureHeight = (int)(220 * _thumbnailZoom / 100.0);
-
-            // OPTIMIZED: Build list of comics needing thumbnails with cache key pre-computed
-            var comicsToLoad = new List<(ComicBook Comic, string CacheKey)>();
-
-            foreach (var comic in comics)
-            {
-                if (!string.IsNullOrEmpty(comic.CoverImagePath) && File.Exists(comic.CoverImagePath))
-                {
-                    string cacheKey = $"{comic.CoverImagePath}_{pictureWidth}x{pictureHeight}";
-                    if (!_imageCache.ContainsKey(cacheKey))
-                    {
-                        comicsToLoad.Add((comic, cacheKey));
-                    }
-                }
-            }
-
-            if (comicsToLoad.Count == 0)
-                return;
-
-            // Load thumbnails in parallel (use all CPU cores)
-            var loadedThumbnails = new System.Collections.Concurrent.ConcurrentBag<(string CacheKey, Image? Thumbnail, long MemorySize)>();
-
-            Parallel.ForEach(comicsToLoad, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, item =>
-            {
-                try
-                {
-                    var thumbnail = CreateThumbnailOptimized(item.Comic.CoverImagePath, pictureWidth, pictureHeight);
-                    if (thumbnail != null)
-                    {
-                        long memorySize = thumbnail.Width * thumbnail.Height * 4;
-                        loadedThumbnails.Add((item.CacheKey, thumbnail, memorySize));
-                    }
-                }
-                catch (Exception ex)
-                {
-                    DebugLogger.LogException($"Error pre-loading thumbnail for {item.Comic.Title}", ex);
-                }
-            });
-
-            // Add all loaded thumbnails to cache (on UI thread)
-            foreach (var (cacheKey, thumbnail, memorySize) in loadedThumbnails)
-            {
-                if (thumbnail != null && !_imageCache.ContainsKey(cacheKey))
-                {
-                    // Pass pre-calculated memory size to avoid threading issues
-                    var cachedWrapper = new CachedImage(thumbnail, memorySize);
-                    EvictCacheIfNeeded(cachedWrapper.MemorySize);
-
-                    var accessNode = _cacheAccessOrder.AddLast(cacheKey);
-                    cachedWrapper.AccessNode = accessNode;
-                    _imageCache[cacheKey] = cachedWrapper;
-                    _currentCacheMemoryBytes += cachedWrapper.MemorySize;
-                }
-            }
-
-            if (loadedThumbnails.Count > 0)
-            {
-                DebugLogger.Log($"Pre-loaded {loadedThumbnails.Count} thumbnails");
-            }
+            // Keep the window around the page the user is on (not around the page just cached)
+            CleanupPageCache(_currentPage);
         }
 
         private void CleanupPageCache(int currentPage)
         {
             // Keep only pages within the 3-page window: previous, current, next
-            var pagesToKeep = new HashSet<int>
-            {
-                currentPage - 1,
-                currentPage,
-                currentPage + 1
-            };
-
-            var pagesToRemove = _pageCache.Keys.Where(p => !pagesToKeep.Contains(p)).ToList();
+            var pagesToRemove = _pageCache.Keys.Where(p => Math.Abs(p - currentPage) > 1).ToList();
 
             foreach (var page in pagesToRemove)
             {
                 DebugLogger.Log($"Disposing cached page {page}");
 
-                // VISIBILITY OPTIMIZATION: Remove controls from FlowLayoutPanel before disposal
-                foreach (var control in _pageCache[page])
+                flowLayoutPanel.SuspendLayout();
+                try
                 {
-                    // Remove from FlowLayoutPanel
-                    flowLayoutPanel.Controls.Remove(control);
-
-                    // CRITICAL: Clear Image references from PictureBox controls before disposal
-                    // This prevents "Parameter is not valid" exceptions when controls try to paint disposed images
-                    foreach (Control child in control.Controls)
+                    foreach (var control in _pageCache[page])
                     {
-                        if (child is PictureBox pictureBox)
-                        {
-                            pictureBox.Image = null;
-                        }
+                        flowLayoutPanel.Controls.Remove(control);
+                        control.Dispose(); // Disposing the PictureBox unpins its thumbnail
                     }
-
-                    control.Dispose();
+                }
+                finally
+                {
+                    flowLayoutPanel.ResumeLayout(false);
                 }
 
                 _pageCache.Remove(page);
-                _inUseCacheKeysDirty = true; // Mark cache keys as needing rebuild
+                if (_lastDisplayedPage == page)
+                {
+                    _lastDisplayedPage = -1;
+                }
             }
         }
 
@@ -537,100 +681,82 @@ namespace ComicBookCollector
                     }
 
                     _lastDisplayedPage = pageNumber;
-                    DebugLogger.Log($"Toggled visibility for page {pageNumber} ({controls.Count} comics)");
-                }
-
-                // Pre-cache adjacent pages in background (non-blocking)
-                if (this.IsHandleCreated && !_isLoadingPages)
-                {
-                    _isLoadingPages = true;
-
-                    // Use BeginInvoke for better async performance
-                    Task.Run(() =>
-                    {
-                        try
-                        {
-                            // Cache previous page
-                            if (pageNumber > 1 && !_pageCache.ContainsKey(pageNumber - 1))
-                            {
-                                try
-                                {
-                                    this.BeginInvoke(() => CachePage(pageNumber - 1));
-                                }
-                                catch { /* Silently skip if form is closing */ }
-                            }
-
-                            // Cache next page
-                            if (pageNumber < _totalPages && !_pageCache.ContainsKey(pageNumber + 1))
-                            {
-                                try
-                                {
-                                    this.BeginInvoke(() => CachePage(pageNumber + 1));
-                                }
-                                catch { /* Silently skip if form is closing */ }
-                            }
-                        }
-                        finally
-                        {
-                            _isLoadingPages = false;
-                        }
-                    });
                 }
             }
             finally
             {
                 flowLayoutPanel.ResumeLayout(true);
             }
+
+            PrefetchAdjacentPages();
         }
 
-        private Image? LoadImageFromFile(string filePath)
+        /// <summary>
+        /// Decodes thumbnails for the pages next to the current one on a worker thread, then builds
+        /// their (hidden) controls on the UI thread. Results from an outdated view are discarded.
+        /// </summary>
+        private async void PrefetchAdjacentPages()
         {
+            if (_isLoadingPages || _isClosing || !IsHandleCreated || IsDisposed)
+                return;
+
+            _isLoadingPages = true;
+            int generation = _viewGeneration;
+            int startPage = _currentPage;
+
             try
             {
-                string ext = Path.GetExtension(filePath).ToLower();
+                var (pictureWidth, pictureHeight) = GetThumbnailSize();
 
-                if (ext == ".webp")
+                foreach (int page in new[] { startPage + 1, startPage - 1 })
                 {
-                    // Use SkiaSharp for WebP
-                    using var skBitmap = SKBitmap.Decode(filePath);
-                    if (skBitmap == null)
+                    if (page < 1 || page > _totalPages || _pageCache.ContainsKey(page))
+                        continue;
+
+                    var missing = GetMissingThumbnails(GetPageComics(page), pictureWidth, pictureHeight);
+                    if (missing.Count > 0)
                     {
-                        DebugLogger.Log($"SkiaSharp failed to decode WebP: {filePath}");
-                        return null;
+                        var loaded = await Task.Run(() => LoadThumbnails(missing, pictureWidth, pictureHeight));
+
+                        if (generation != _viewGeneration || _isClosing || IsDisposed)
+                        {
+                            foreach (var (_, image) in loaded)
+                                image.Dispose();
+                            return;
+                        }
+
+                        AddThumbnailsToCache(loaded);
                     }
 
-                    // Convert SKBitmap to System.Drawing.Bitmap
-                    var bitmap = new Bitmap(skBitmap.Width, skBitmap.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                    var bmpData = bitmap.LockBits(
-                        new Rectangle(0, 0, bitmap.Width, bitmap.Height),
-                        System.Drawing.Imaging.ImageLockMode.WriteOnly,
-                        bitmap.PixelFormat);
-
-                    // Copy pixels from SKBitmap to Bitmap
-                    IntPtr ptr = skBitmap.GetPixels();
-                    int bytes = skBitmap.Width * skBitmap.Height * 4;
-                    byte[] pixelData = new byte[bytes];
-                    System.Runtime.InteropServices.Marshal.Copy(ptr, pixelData, 0, bytes);
-                    System.Runtime.InteropServices.Marshal.Copy(pixelData, 0, bmpData.Scan0, bytes);
-
-                    bitmap.UnlockBits(bmpData);
-                    return bitmap;
-                }
-                else
-                {
-                    // Use standard Image.FromFile for other formats
-                    return Image.FromFile(filePath);
+                    // Build controls only if the page is still next to where the user is
+                    if (Math.Abs(page - _currentPage) <= 1 && !_pageCache.ContainsKey(page))
+                    {
+                        CachePage(page);
+                    }
                 }
             }
             catch (Exception ex)
             {
-                DebugLogger.LogException($"Error loading image from {filePath}", ex);
-                return null;
+                DebugLogger.LogException("Prefetching adjacent pages", ex);
+            }
+            finally
+            {
+                _isLoadingPages = false;
+            }
+
+            // The user may have moved on (or the grid was rebuilt) while we were busy: prefetch around the new page
+            if (!_isClosing && !IsDisposed && (generation != _viewGeneration || _currentPage != startPage))
+            {
+                PrefetchAdjacentPages();
             }
         }
 
-        // Optimized thumbnail creation using SkiaSharp (faster than GDI+)
-        // Now with disk cache support for persistent storage across app restarts
+        // ===== Thumbnail generation (thread-safe) =====
+
+        /// <summary>
+        /// Returns a self-contained thumbnail: from the disk cache when possible, otherwise decoded,
+        /// resized and written to the disk cache. Safe to call from any thread.
+        /// </summary>
         private Image? CreateThumbnailOptimized(string imagePath, int targetWidth, int targetHeight)
         {
             try
@@ -642,50 +768,42 @@ namespace ComicBookCollector
                     return cachedImage;
                 }
 
-                // Disk cache miss - generate thumbnail
-                using var skBitmap = SKBitmap.Decode(imagePath);
-                if (skBitmap == null)
-                    return null;
-
-                // Calculate aspect-preserving dimensions
-                double widthRatio = (double)targetWidth / skBitmap.Width;
-                double heightRatio = (double)targetHeight / skBitmap.Height;
-                double ratio = Math.Min(widthRatio, heightRatio);
-
-                int newWidth = (int)(skBitmap.Width * ratio);
-                int newHeight = (int)(skBitmap.Height * ratio);
-
-                // Use SkiaSharp for fast, high-quality resizing
-                var imageInfo = new SKImageInfo(newWidth, newHeight, SKColorType.Rgba8888, SKAlphaType.Premul);
-                using var surface = SKSurface.Create(imageInfo);
-                using var canvas = surface.Canvas;
-
-                // Use high quality resize
-                using var paint = new SKPaint
-                {
-                    FilterQuality = SKFilterQuality.High,
-                    IsAntialias = true
-                };
-
-                canvas.Clear(SKColors.Transparent);
-                canvas.DrawBitmap(skBitmap, SKRect.Create(newWidth, newHeight), paint);
-
-                // Convert to System.Drawing.Bitmap
-                using var image = surface.Snapshot();
-                using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-                using var stream = new MemoryStream(data.ToArray());
-                var thumbnail = Image.FromStream(stream);
-
-                // Save to disk cache for next time (async to not block UI)
-                Task.Run(() => _diskCache.SaveToCache(imagePath, targetWidth, targetHeight, thumbnail));
-
-                return thumbnail;
+                using var resized = GenerateThumbnailBitmap(imagePath, targetWidth, targetHeight);
+                return resized == null ? null : ImageHelpers.ToGdiBitmap(resized);
             }
             catch (Exception ex)
             {
                 DebugLogger.LogException($"Error creating optimized thumbnail from {imagePath}", ex);
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Decodes (with native downscaling), resizes, and saves the thumbnail to the disk cache as JPEG.
+        /// Thread-safe. The caller disposes the returned bitmap.
+        /// </summary>
+        private SKBitmap? GenerateThumbnailBitmap(string imagePath, int targetWidth, int targetHeight)
+        {
+            var resized = ImageHelpers.DecodeScaledToFit(imagePath, targetWidth, targetHeight);
+            if (resized == null)
+                return null;
+
+            // JPEG has no alpha channel: flatten onto white so transparent covers do not turn black
+            var info = new SKImageInfo(resized.Width, resized.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using (var surface = SKSurface.Create(info))
+            {
+                surface.Canvas.Clear(SKColors.White);
+                surface.Canvas.DrawBitmap(resized, 0, 0);
+
+                using var skImage = surface.Snapshot();
+                using var data = skImage.Encode(SKEncodedImageFormat.Jpeg, 90);
+                if (data != null)
+                {
+                    _diskCache.SaveToCache(imagePath, targetWidth, targetHeight, data.ToArray());
+                }
+            }
+
+            return resized;
         }
 
         private void EnsureSchemaUpdated()
@@ -785,297 +903,203 @@ namespace ComicBookCollector
             }
         }
 
+        /// <summary>
+        /// Rebuilds the grid for the current page. The comic list is only queried when it is stale
+        /// (_comicListLoaded == false); paging, resizing and zooming reuse the list already in memory.
+        /// Every view (all comics, one series, filter results, unique series) is paginated.
+        /// </summary>
         private void LoadComicBooks()
         {
             using var _ = PerformanceProfiler.Instance.Profile("Database.LoadComicBooks");
 
-            // Suspend layout for better performance when adding many controls
-            flowLayoutPanel.SuspendLayout();
+            // Dispose the old grid (and page cache) before building a new one
+            ClearFlowPanel();
+            _viewGeneration++;
 
-            try
+            if (!_comicListLoaded)
             {
-                // ALWAYS clear FlowLayoutPanel when loading comics to prevent orphaned controls
-                // This ensures a clean slate before pagination system takes over
-                flowLayoutPanel.Controls.Clear();
-                _lastDisplayedPage = -1; // Reset tracking when clearing all controls
+                statusLabel.Text = IsUniqueSeriesGrid ? "Loading series..." : "Loading comics...";
+                statusLabel.GetCurrentParent()?.Refresh();
 
-                if (_currentViewMode == ViewMode.UniqueSeries && _currentSeriesFilter == null)
+                if (IsUniqueSeriesGrid)
                 {
-                    // Show unique series view (not paginated, clear page cache)
-                    _pageCache.Clear();
-                    _inUseCacheKeysDirty = true;
-                    LoadUniqueSeries();
-                }
-                else if (_currentSeriesFilter != null)
-                {
-                    // Show comics from a specific series (not paginated, clear page cache)
-                    _pageCache.Clear();
-                    _inUseCacheKeysDirty = true;
-                    LoadSeriesComics(_currentSeriesFilter);
+                    LoadUniqueSeriesList();
                 }
                 else
                 {
-                    // Show all comics with pagination using page cache
-                    // Load all comics from database if not cached
-                    if (_allComics.Count == 0 || _currentPage == 1)
-                    {
-                        using var __ = PerformanceProfiler.Instance.Profile("Database.QueryAllComics");
-
-                        // Recalculate page size to ensure it's correct for current window dimensions
-                        // (especially important on first load after import)
-                        CalculatePageSize();
-
-                        // OPTIMIZED: Use AsNoTracking() for read-only query (30-50% faster)
-                        _allComics = _context.ComicBooks
-                            .AsNoTracking()
-                            .OrderBy(c => c.Title)
-                            .ThenBy(c => c.IssueNumber)
-                            .ToList();
-                        _totalPages = (int)Math.Ceiling((double)_allComics.Count / _pageSize);
-
-                        // Clear page cache when reloading all comics
-                        _pageCache.Clear();
-                        _inUseCacheKeysDirty = true;
-                    }
-                    else
-                    {
-                        // Recalculate total pages in case page size changed
-                        _totalPages = (int)Math.Ceiling((double)_allComics.Count / _pageSize);
-                    }
-
-                    // Ensure current page is valid
-                    _currentPage = Math.Clamp(_currentPage, 1, Math.Max(1, _totalPages));
-
-                    // Update status bar immediately with pagination info
-                    statusLabel.Text = $"Loading page {_currentPage} of {_totalPages}...";
-                    Application.DoEvents(); // Update UI
-
-                    // Show the current page using cache
-                    int skip = (_currentPage - 1) * _pageSize;
-                    int count = Math.Min(_pageSize, _allComics.Count - skip);
-
-                    ShowCachedPage(_currentPage);
-
-                    // Update status bar with pagination summary
-                    string pageInfo = $"Page {_currentPage} of {_totalPages}";
-                    string rangeInfo = $"Showing {skip + 1}-{Math.Min(skip + count, _allComics.Count)} of {_allComics.Count} comics";
-
-                    // Update pagination label (always show total pages)
-                    lblPageInfo.Text = $"Page {_currentPage} of {_totalPages}";
-                    DebugLogger.Log($"Pagination: Page {_currentPage} of {_totalPages}, Page Size: {_pageSize}, Total Comics: {_allComics.Count}");
-
-                    // Enable/disable pagination buttons
-                    btnFirstPage.Enabled = _currentPage > 1;
-                    btnPrevPage.Enabled = _currentPage > 1;
-                    btnNextPage.Enabled = _currentPage < _totalPages;
-                    btnLastPage.Enabled = _currentPage < _totalPages;
-
-                    statusLabel.Text = $"{pageInfo} | {rangeInfo}";
+                    _seriesCounts.Clear();
+                    _allComics = QueryComicsForGrid();
                 }
+
+                _comicListLoaded = true;
             }
-            finally
+
+            CalculatePageSize();
+            _totalPages = Math.Max(1, (int)Math.Ceiling((double)_allComics.Count / _pageSize));
+            _currentPage = Math.Clamp(_currentPage, 1, _totalPages);
+
+            if (_allComics.Count == 0 && HasUiFilters)
             {
-                flowLayoutPanel.ResumeLayout(true);
+                flowLayoutPanel.Controls.Add(new Label
+                {
+                    Text = "No comics match the selected filters.",
+                    Font = GetFont(12, FontStyle.Italic),
+                    ForeColor = Color.Gray,
+                    AutoSize = true,
+                    Margin = new Padding(20)
+                });
             }
+            else
+            {
+                ShowCachedPage(_currentPage);
+            }
+
+            UpdatePaginationUI();
+            DebugLogger.Log($"Pagination: Page {_currentPage} of {_totalPages}, Page Size: {_pageSize}, Items: {_allComics.Count}");
         }
 
-        private void LoadUniqueSeries()
+        /// <summary>
+        /// Forces the comic list to be re-queried (after the database changed), keeping the current page.
+        /// </summary>
+        private void ReloadComicList()
+        {
+            _comicListLoaded = false;
+            LoadComicBooks();
+        }
+
+        private bool HasUiFilters =>
+            cmbFilterPublisher.SelectedIndex > 0 ||
+            cmbFilterYear.SelectedIndex > 0 ||
+            cmbFilterCondition.SelectedIndex > 0 ||
+            !string.IsNullOrWhiteSpace(txtSearch.Text);
+
+        private static string EscapeLikePattern(string text) =>
+            text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+
+        /// <summary>
+        /// Applies the search box and filter combo boxes to a query.
+        /// </summary>
+        private IQueryable<ComicBook> ApplyUiFilters(IQueryable<ComicBook> query)
+        {
+            // SQLite LIKE is case-insensitive for ASCII, so no per-row lower() calls are needed
+            string searchText = txtSearch.Text.Trim();
+            if (searchText.Length > 0)
+            {
+                string pattern = "%" + EscapeLikePattern(searchText) + "%";
+                query = query.Where(c => EF.Functions.Like(c.Title, pattern, "\\") ||
+                                         EF.Functions.Like(c.Publisher, pattern, "\\"));
+            }
+
+            if (cmbFilterPublisher.SelectedIndex > 0)
+            {
+                string selectedPublisher = cmbFilterPublisher.SelectedItem?.ToString() ?? string.Empty;
+                query = query.Where(c => c.Publisher == selectedPublisher);
+            }
+
+            if (cmbFilterYear.SelectedIndex > 0 &&
+                int.TryParse(cmbFilterYear.SelectedItem?.ToString(), out int selectedYear))
+            {
+                query = query.Where(c => c.Year == selectedYear);
+            }
+
+            if (cmbFilterCondition.SelectedIndex > 0)
+            {
+                string selectedCondition = cmbFilterCondition.SelectedItem?.ToString() ?? string.Empty;
+                query = query.Where(c => c.Condition == selectedCondition);
+            }
+
+            return query;
+        }
+
+        /// <summary>
+        /// Comics for the paginated grid: the current series (if any) plus the UI filters.
+        /// </summary>
+        private List<ComicBook> QueryComicsForGrid()
+        {
+            using var _ = PerformanceProfiler.Instance.Profile("Database.QueryAllComics");
+
+            IQueryable<ComicBook> query = _context.ComicBooks.AsNoTracking();
+
+            if (_currentSeriesFilter != null)
+            {
+                string seriesTitle = _currentSeriesFilter;
+                query = query.Where(c => c.Title == seriesTitle);
+            }
+
+            return ApplyUiFilters(query)
+                .OrderBy(c => c.Title)
+                .ThenBy(c => c.IssueNumber)
+                .ToList();
+        }
+
+        /// <summary>
+        /// Unique-series view: one representative comic (lowest issue) per title, plus issue counts.
+        /// </summary>
+        private void LoadUniqueSeriesList()
         {
             using var _ = PerformanceProfiler.Instance.Profile("Database.LoadUniqueSeries");
 
-            // Update status bar immediately
-            statusLabel.Text = "Loading series...";
-            Application.DoEvents();
-
-            // OPTIMIZED: Use single optimized SQL query to get everything we need
-            // This avoids the need for a second EF query and dictionary creation
-            var connection = _context.Database.GetDbConnection();
-            connection.Open();
-
-            var seriesData = new List<(string Title, int Count, int FirstComicId)>();
-            int totalComics = 0;
-
-            try
-            {
-                // OPTIMIZED: Load minimal data and process in memory (fastest approach)
-                // Simple SELECT with ORDER BY on indexed columns - no JOINs or subqueries
-                using var command = connection.CreateCommand();
-                command.CommandText = @"
-                    SELECT Id, Title, IssueNumber
-                    FROM ComicBooks
-                    ORDER BY Title, IssueNumber";
-
-                string? currentTitle = null;
-                int count = 0;
-                int? firstComicId = null;
-
-                using (var profileQuery1 = PerformanceProfiler.Instance.Profile("Series.Query1_GroupByTitle"))
-                using (var reader = command.ExecuteReader())
-                {
-                    while (reader.Read())
-                    {
-                        var id = reader.GetInt32(0);
-                        var title = reader.GetString(1);
-
-                        if (currentTitle != title)
-                        {
-                            // Save previous series
-                            if (currentTitle != null && firstComicId.HasValue)
-                            {
-                                seriesData.Add((currentTitle, count, firstComicId.Value));
-                            }
-
-                            // Start new series
-                            currentTitle = title;
-                            count = 1;
-                            firstComicId = id;
-                        }
-                        else
-                        {
-                            count++;
-                        }
-                    }
-
-                    // Don't forget the last series
-                    if (currentTitle != null && firstComicId.HasValue)
-                    {
-                        seriesData.Add((currentTitle, count, firstComicId.Value));
-                    }
-                }
-
-                // Update status bar with count
-                totalComics = seriesData.Sum(s => s.Count);
-                statusLabel.Text = $"Loading {seriesData.Count} series ({totalComics} comics)...";
-                Application.DoEvents();
-
-                // Force garbage collection before loading many images
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                GC.Collect();
-
-                // Now load only the required first comics (in a single optimized query)
-                var firstComicIds = seriesData.Select(s => s.FirstComicId).ToList();
-
-                // Use raw SQL for faster loading - only get fields we need
-                var firstComicsDict = new Dictionary<int, ComicBook>();
-
-                using (var profileQuery2 = PerformanceProfiler.Instance.Profile("Series.Query2_LoadFirstComics"))
-                {
-                    using var comicCommand = connection.CreateCommand();
-                    comicCommand.CommandText = $@"
-                        SELECT Id, Title, IssueNumber, Publisher, Year, CoverImagePath
-                        FROM ComicBooks
-                        WHERE Id IN ({string.Join(",", firstComicIds)})";
-
-                    using (var comicReader = comicCommand.ExecuteReader())
-                    {
-                        while (comicReader.Read())
-                        {
-                            var comic = new ComicBook
-                            {
-                                Id = comicReader.GetInt32(0),
-                                Title = comicReader.GetString(1),
-                                IssueNumber = comicReader.GetInt32(2),
-                                Publisher = comicReader.GetString(3),
-                                Year = comicReader.GetInt32(4),
-                                CoverImagePath = comicReader.IsDBNull(5) ? "" : comicReader.GetString(5)
-                            };
-                            firstComicsDict[comic.Id] = comic;
-                        }
-                    }
-                }
-
-                // Create panels for each series
-                using (var profilePanels = PerformanceProfiler.Instance.Profile("Series.CreatePanels"))
-                {
-                    // OPTIMIZATION: Suspend layout to prevent recalculation after each add
-                    // This reduces 500 layout operations to 1, dramatically improving performance
-                    flowLayoutPanel.SuspendLayout();
-                    try
-                    {
-                        int index = 1;
-                        foreach (var series in seriesData)
-                        {
-                            if (firstComicsDict.TryGetValue(series.FirstComicId, out var firstComic))
-                            {
-                                var panel = CreateSeriesPanel(firstComic, series.Count, index);
-                                flowLayoutPanel.Controls.Add(panel);
-                                index++;
-
-                                // Update progress periodically (less frequently for speed)
-                                if (index % 100 == 0)
-                                {
-                                    statusLabel.Text = $"Loading series: {index}/{seriesData.Count}...";
-                                    Application.DoEvents();
-                                }
-                            }
-                        }
-                    }
-                    finally
-                    {
-                        // Resume layout and perform single layout pass
-                        flowLayoutPanel.ResumeLayout(true);
-                    }
-                }
-            }
-            finally
-            {
-                connection.Close();
-            }
-
-            // Update status bar with series count
-            statusLabel.Text = $"Total Series: {seriesData.Count} | Total Comics: {totalComics}";
-
-            // Update pagination label and disable buttons (not paginated in series view)
-            lblPageInfo.Text = $"{seriesData.Count} series";
-            btnFirstPage.Enabled = false;
-            btnPrevPage.Enabled = false;
-            btnNextPage.Enabled = false;
-            btnLastPage.Enabled = false;
-        }
-
-        private void LoadSeriesComics(string seriesTitle)
-        {
-            // OPTIMIZED: Load all comics from a specific series with AsNoTracking()
-            var comicBooks = _context.ComicBooks
-                .AsNoTracking()
-                .Where(c => c.Title == seriesTitle)
-                .OrderBy(c => c.IssueNumber)
+            var rows = ApplyUiFilters(_context.ComicBooks.AsNoTracking())
+                .OrderBy(c => c.Title)
+                .ThenBy(c => c.IssueNumber)
+                .Select(c => new { c.Id, c.Title })
                 .ToList();
 
-            // Update status bar immediately
-            statusLabel.Text = $"Loading {comicBooks.Count} comics from {seriesTitle}...";
-            Application.DoEvents();
+            var firstIds = new List<int>();
+            var counts = new Dictionary<string, int>();
+            string? currentTitle = null;
 
-            // Force garbage collection before loading many images
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-
-            int index = 1;
-            foreach (var comic in comicBooks)
+            foreach (var row in rows)
             {
-                var panel = CreateComicPanel(comic, index);
-                flowLayoutPanel.Controls.Add(panel);
-                index++;
-
-                // Update progress periodically
-                if (index % 50 == 0)
+                if (row.Title != currentTitle)
                 {
-                    statusLabel.Text = $"Loading comics: {index}/{comicBooks.Count}...";
-                    Application.DoEvents();
+                    currentTitle = row.Title;
+                    firstIds.Add(row.Id);
+                    counts[row.Title] = 0;
                 }
+                counts[row.Title]++;
             }
 
-            // Update status bar with series count
-            statusLabel.Text = $"Series: {seriesTitle} | Comics: {comicBooks.Count}";
+            var firstComics = _context.ComicBooks
+                .AsNoTracking()
+                .Where(c => firstIds.Contains(c.Id))
+                .ToDictionary(c => c.Id);
 
-            // Update pagination label and disable buttons (not paginated in single series view)
-            lblPageInfo.Text = $"{comicBooks.Count} comics";
-            btnFirstPage.Enabled = false;
-            btnPrevPage.Enabled = false;
-            btnNextPage.Enabled = false;
-            btnLastPage.Enabled = false;
+            _allComics = firstIds
+                .Where(firstComics.ContainsKey)
+                .Select(id => firstComics[id])
+                .ToList();
+            _seriesCounts = counts;
+        }
+
+        private void UpdatePaginationUI()
+        {
+            bool seriesGrid = IsUniqueSeriesGrid;
+            string noun = seriesGrid ? "series" : "comics";
+            int skip = (_currentPage - 1) * _pageSize;
+            int shownTo = Math.Min(skip + _pageSize, _allComics.Count);
+
+            string pageInfo = $"Page {_currentPage} of {_totalPages}";
+            string rangeInfo = _allComics.Count == 0
+                ? $"No {noun}"
+                : $"Showing {skip + 1}-{shownTo} of {_allComics.Count} {noun}";
+
+            if (seriesGrid)
+            {
+                rangeInfo += $" | Total Comics: {_seriesCounts.Values.Sum()}";
+            }
+            else if (_currentSeriesFilter != null)
+            {
+                rangeInfo = $"Series: {_currentSeriesFilter} | {rangeInfo}";
+            }
+
+            lblPageInfo.Text = pageInfo;
+            statusLabel.Text = $"{pageInfo} | {rangeInfo}";
+
+            btnFirstPage.Enabled = _currentPage > 1;
+            btnPrevPage.Enabled = _currentPage > 1;
+            btnNextPage.Enabled = _currentPage < _totalPages;
+            btnLastPage.Enabled = _currentPage < _totalPages;
         }
 
         private void LoadFilterOptions()
@@ -1132,20 +1156,99 @@ namespace ComicBookCollector
             cmbFilterCondition.SelectedIndex = 0;
         }
 
-        private Panel CreateComicPanel(ComicBook comic, int index = 0)
+        private sealed record SeriesInfo(string Title, int Count);
+
+        private static T? FindPanelTag<T>(Control? control) where T : class
         {
-            using var _ = PerformanceProfiler.Instance.Profile("UI.CreateComicPanel");
+            while (control != null)
+            {
+                if (control.Tag is T tag)
+                    return tag;
+                control = control.Parent;
+            }
+            return null;
+        }
 
-            // Calculate sizes based on zoom level
-            int baseWidth = 180;
-            int baseHeight = 280;
-            int basePictureWidth = 160;
-            int basePictureHeight = 220;
+        // One context menu shared by every comic panel; the clicked panel is found via SourceControl
+        private ContextMenuStrip GetComicContextMenu()
+        {
+            if (_comicContextMenu != null)
+                return _comicContextMenu;
 
-            int panelWidth = (int)(baseWidth * _thumbnailZoom / 100.0);
-            int panelHeight = (int)(baseHeight * _thumbnailZoom / 100.0);
-            int pictureWidth = (int)(basePictureWidth * _thumbnailZoom / 100.0);
-            int pictureHeight = (int)(basePictureHeight * _thumbnailZoom / 100.0);
+            var menu = new ContextMenuStrip();
+
+            void AddItem(string text, Action<ComicBook> action)
+            {
+                var item = new ToolStripMenuItem(text);
+                item.Click += (s, e) =>
+                {
+                    var comic = FindPanelTag<ComicBook>(menu.SourceControl);
+                    if (comic != null)
+                        action(comic);
+                };
+                menu.Items.Add(item);
+            }
+
+            AddItem("Read Comic", OpenComicReader);
+            AddItem("View Metadata", ShowMetadata);
+            menu.Items.Add(new ToolStripSeparator());
+            AddItem("Edit", EditComicBook);
+            AddItem("Delete", DeleteComicBook);
+
+            _comicContextMenu = menu;
+            return menu;
+        }
+
+        // One context menu shared by every series panel
+        private ContextMenuStrip GetSeriesContextMenu()
+        {
+            if (_seriesContextMenu != null)
+                return _seriesContextMenu;
+
+            var menu = new ContextMenuStrip();
+
+            _viewSeriesMenuItem = new ToolStripMenuItem("View Series");
+            _viewSeriesMenuItem.Click += (s, e) =>
+            {
+                var series = FindPanelTag<SeriesInfo>(menu.SourceControl);
+                if (series != null)
+                    ViewSeries(series.Title);
+            };
+            menu.Items.Add(_viewSeriesMenuItem);
+
+            var findMissingItem = new ToolStripMenuItem("Find Missing Issues");
+            findMissingItem.Click += async (s, e) =>
+            {
+                var series = FindPanelTag<SeriesInfo>(menu.SourceControl);
+                if (series != null)
+                    await FindMissingIssuesAsync(series.Title);
+            };
+            menu.Items.Add(findMissingItem);
+
+            menu.Opening += (s, e) =>
+            {
+                var series = FindPanelTag<SeriesInfo>(menu.SourceControl);
+                if (series == null)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                _viewSeriesMenuItem.Text = $"View Series ({series.Count} issues)";
+            };
+
+            _seriesContextMenu = menu;
+            return menu;
+        }
+
+        /// <summary>
+        /// Builds the common panel layout (cover, caption, index badge) shared by comic and series panels.
+        /// </summary>
+        private Panel CreatePanelShell(ComicBook comic, int index, string caption, bool seriesStyle,
+            out PictureBox pictureBox, out Label label)
+        {
+            int panelWidth = (int)(180 * _thumbnailZoom / 100.0);
+            int panelHeight = (int)(280 * _thumbnailZoom / 100.0);
+            var (pictureWidth, pictureHeight) = GetThumbnailSize();
 
             var panel = new Panel
             {
@@ -1155,7 +1258,12 @@ namespace ComicBookCollector
                 Margin = new Padding(10)
             };
 
-            var pictureBox = new PictureBox
+            if (seriesStyle)
+            {
+                panel.BackColor = Color.FromArgb(250, 250, 255); // Slight blue tint to distinguish series view
+            }
+
+            pictureBox = new PictureBox
             {
                 Width = pictureWidth,
                 Height = pictureHeight,
@@ -1164,145 +1272,19 @@ namespace ComicBookCollector
                 BorderStyle = BorderStyle.FixedSingle
             };
 
-            // Load cover image with caching
-            if (!string.IsNullOrEmpty(comic.CoverImagePath) && File.Exists(comic.CoverImagePath))
-            {
-                using var __ = PerformanceProfiler.Instance.Profile("Image.LoadCoverImage");
-
-                try
-                {
-                    // Create a cache key that includes the zoom level
-                    string cacheKey = $"{comic.CoverImagePath}_{pictureWidth}x{pictureHeight}";
-                    Image? cachedImage = null;
-
-                    // Try to get from cache first with proper LRU tracking
-                    if (_imageCache.TryGetValue(cacheKey, out var cachedImageWrapper))
-                    {
-                        using var ___ = PerformanceProfiler.Instance.Profile("Cache.ImageHit");
-
-                        // Cache hit - update access order for true LRU
-                        _cacheStats.Hits++;
-                        UpdateCacheAccessOrder(cacheKey, cachedImageWrapper);
-                        cachedImage = cachedImageWrapper.Image;
-
-                        if (_globalSettings.VerboseDebugLogging)
-                        {
-                            DebugLogger.Log($"Cache hit for: {comic.Title} #{comic.IssueNumber} (Hit rate: {_cacheStats.HitRate:F1}%)");
-                        }
-                    }
-                    else
-                    {
-                        using var ___ = PerformanceProfiler.Instance.Profile("Cache.ImageMiss");
-
-                        // Cache miss - load and cache the image
-                        _cacheStats.Misses++;
-
-                        // Use optimized thumbnail creation (SkiaSharp is faster than GDI+)
-                        using var ____ = PerformanceProfiler.Instance.Profile("Image.CreateThumbnail");
-
-                        cachedImage = CreateThumbnailOptimized(comic.CoverImagePath, pictureWidth, pictureHeight);
-
-                        if (cachedImage != null)
-                        {
-                            // Create cached image wrapper
-                            var cachedWrapper = new CachedImage(cachedImage);
-
-                            // Implement LRU cache eviction if cache is full (by count or memory)
-                            EvictCacheIfNeeded(cachedWrapper.MemorySize);
-
-                            // Add to cache with access tracking
-                            var accessNode = _cacheAccessOrder.AddLast(cacheKey);
-                            cachedWrapper.AccessNode = accessNode;
-                            _imageCache[cacheKey] = cachedWrapper;
-                            _currentCacheMemoryBytes += cachedWrapper.MemorySize;
-
-                            if (_globalSettings.VerboseDebugLogging)
-                            {
-                                DebugLogger.Log($"Loaded and cached thumbnail: {comic.Title} #{comic.IssueNumber}");
-                            }
-                        }
-                        else
-                        {
-                            DebugLogger.Log($"Failed to load cover image: {comic.CoverImagePath}");
-                            pictureBox.BackColor = Color.LightGray;
-                        }
-                    }
-
-                    // Set the image reference if we successfully loaded/cached it
-                    if (cachedImage != null)
-                    {
-                        try
-                        {
-                            pictureBox.Image = cachedImage;
-                        }
-                        catch (Exception ex)
-                        {
-                            DebugLogger.LogException($"Failed to set PictureBox image for comic #{index}: {comic.Title}", ex);
-                            pictureBox.BackColor = Color.LightGray;
-                        }
-                    }
-                    else
-                    {
-                        pictureBox.BackColor = Color.LightGray;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    DebugLogger.LogException($"Loading cover image for '{comic.Title} #{comic.IssueNumber}' (comic #{index})", ex);
-                    pictureBox.BackColor = Color.LightGray;
-                }
-            }
-            else
-            {
-                if (_globalSettings.VerboseDebugLogging && string.IsNullOrEmpty(comic.CoverImagePath))
-                {
-                    DebugLogger.Log($"No cover path for: {comic.Title} #{comic.IssueNumber}");
-                }
-                else if (_globalSettings.VerboseDebugLogging)
-                {
-                    DebugLogger.Log($"Cover file not found: {comic.CoverImagePath}");
-                }
-                pictureBox.BackColor = Color.LightGray;
-
-                // Add a placeholder label when no image
-                var noImageLabel = new Label
-                {
-                    Text = "No\nImage",
-                    TextAlign = ContentAlignment.MiddleCenter,
-                    Dock = DockStyle.Fill,
-                    ForeColor = Color.Gray,
-                    Font = new Font("Segoe UI", 10, FontStyle.Bold)
-                };
-                pictureBox.Controls.Add(noImageLabel);
-            }
-
-            // Add error handling for potential GDI resource exhaustion
-            if (pictureBox.Image == null && !string.IsNullOrEmpty(comic.CoverImagePath))
-            {
-                DebugLogger.Log($"WARNING: Failed to load image for comic #{index}: {comic.Title} #{comic.IssueNumber}");
-                pictureBox.BackColor = Color.FromArgb(255, 230, 230); // Light red tint for errors
-                var errorLabel = new Label
-                {
-                    Text = "⚠\nLoad\nError",
-                    TextAlign = ContentAlignment.MiddleCenter,
-                    Dock = DockStyle.Fill,
-                    ForeColor = Color.DarkRed,
-                    Font = new Font("Segoe UI", 8, FontStyle.Bold)
-                };
-                pictureBox.Controls.Add(errorLabel);
-            }
+            SetPanelCover(pictureBox, comic, pictureWidth, pictureHeight, index, showPlaceholderText: !seriesStyle);
 
             int labelY = pictureHeight + 15;
             int fontSize = Math.Max(7, (int)(9 * _thumbnailZoom / 100.0));
 
-            var label = new Label
+            label = new Label
             {
-                Text = $"{comic.Title} #{comic.IssueNumber}",
+                Text = caption,
                 Location = new Point(5, labelY),
                 Width = panelWidth - 10,
                 Height = panelHeight - labelY - 5,
                 TextAlign = ContentAlignment.TopCenter,
-                Font = new Font("Segoe UI", fontSize, FontStyle.Bold)
+                Font = GetFont(fontSize, FontStyle.Bold)
             };
 
             // Add index number label overlay on thumbnail
@@ -1316,7 +1298,7 @@ namespace ComicBookCollector
                     AutoSize = true,
                     BackColor = Color.FromArgb(200, 0, 0, 0),
                     ForeColor = Color.White,
-                    Font = new Font("Segoe UI", indexFontSize, FontStyle.Bold),
+                    Font = GetFont(indexFontSize, FontStyle.Bold),
                     Padding = new Padding(4, 2, 4, 2),
                     TextAlign = ContentAlignment.MiddleCenter
                 };
@@ -1326,12 +1308,84 @@ namespace ComicBookCollector
 
             panel.Controls.Add(pictureBox);
             panel.Controls.Add(label);
-            panel.Tag = comic;
             panel.Cursor = Cursors.Hand;
 
-            // Add checkbox for selection mode
+            return panel;
+        }
+
+        private void SetPanelCover(PictureBox pictureBox, ComicBook comic, int pictureWidth, int pictureHeight, int index, bool showPlaceholderText)
+        {
+            if (!string.IsNullOrEmpty(comic.CoverImagePath))
+            {
+                using var _ = PerformanceProfiler.Instance.Profile("Image.LoadCoverImage");
+
+                try
+                {
+                    var image = GetOrCreateThumbnail(comic.CoverImagePath, pictureWidth, pictureHeight);
+                    if (image != null)
+                    {
+                        AssignThumbnail(pictureBox, image);
+                        return;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DebugLogger.LogException($"Loading cover image for '{comic.Title} #{comic.IssueNumber}' (#{index})", ex);
+                }
+            }
+
+            pictureBox.BackColor = Color.LightGray;
+
+            if (!showPlaceholderText)
+                return;
+
+            // Only touch the file system on the (rare) failure path
+            bool coverMissing = string.IsNullOrEmpty(comic.CoverImagePath) || !File.Exists(comic.CoverImagePath);
+
+            if (coverMissing)
+            {
+                if (_globalSettings.VerboseDebugLogging)
+                {
+                    DebugLogger.Log(string.IsNullOrEmpty(comic.CoverImagePath)
+                        ? $"No cover path for: {comic.Title} #{comic.IssueNumber}"
+                        : $"Cover file not found: {comic.CoverImagePath}");
+                }
+
+                pictureBox.Controls.Add(new Label
+                {
+                    Text = "No\nImage",
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Dock = DockStyle.Fill,
+                    ForeColor = Color.Gray,
+                    Font = GetFont(10, FontStyle.Bold)
+                });
+            }
+            else
+            {
+                DebugLogger.Log($"WARNING: Failed to load image for #{index}: {comic.Title} #{comic.IssueNumber}");
+                pictureBox.BackColor = Color.FromArgb(255, 230, 230); // Light red tint for errors
+                pictureBox.Controls.Add(new Label
+                {
+                    Text = "⚠\nLoad\nError",
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Dock = DockStyle.Fill,
+                    ForeColor = Color.DarkRed,
+                    Font = GetFont(8, FontStyle.Bold)
+                });
+            }
+        }
+
+        private Panel CreateComicPanel(ComicBook comic, int index = 0)
+        {
+            using var _ = PerformanceProfiler.Instance.Profile("UI.CreateComicPanel");
+
+            var panel = CreatePanelShell(comic, index, $"{comic.Title} #{comic.IssueNumber}", seriesStyle: false,
+                out var pictureBox, out var label);
+            panel.Tag = comic;
+
             if (_selectionMode)
             {
+                int panelWidth = panel.Width;
                 var checkbox = new CheckBox
                 {
                     Location = new Point(panelWidth - 35, 10),
@@ -1365,171 +1419,26 @@ namespace ComicBookCollector
                 label.DoubleClick += (s, e) => OpenComicReader(comic);
             }
 
-            var contextMenu = new ContextMenuStrip();
-            var readItem = new ToolStripMenuItem("Read Comic");
-            readItem.Click += (s, e) => OpenComicReader(comic);
-            var metadataItem = new ToolStripMenuItem("View Metadata");
-            metadataItem.Click += (s, e) => ShowMetadata(comic);
-            var editItem = new ToolStripMenuItem("Edit");
-            editItem.Click += (s, e) => EditComicBook(comic);
-            var deleteItem = new ToolStripMenuItem("Delete");
-            deleteItem.Click += (s, e) => DeleteComicBook(comic);
-            contextMenu.Items.Add(readItem);
-            contextMenu.Items.Add(metadataItem);
-            contextMenu.Items.Add(new ToolStripSeparator());
-            contextMenu.Items.Add(editItem);
-            contextMenu.Items.Add(deleteItem);
-            panel.ContextMenuStrip = contextMenu;
+            panel.ContextMenuStrip = GetComicContextMenu();
 
             return panel;
         }
 
         private Panel CreateSeriesPanel(ComicBook representativeComic, int totalCount, int index = 0)
         {
-            // Calculate sizes based on zoom level
-            int baseWidth = 180;
-            int baseHeight = 280;
-            int basePictureWidth = 160;
-            int basePictureHeight = 220;
+            string caption = $"{representativeComic.Title}\n({totalCount} issue{(totalCount != 1 ? "s" : "")})";
+            var panel = CreatePanelShell(representativeComic, index, caption, seriesStyle: true,
+                out var pictureBox, out var label);
 
-            int panelWidth = (int)(baseWidth * _thumbnailZoom / 100.0);
-            int panelHeight = (int)(baseHeight * _thumbnailZoom / 100.0);
-            int pictureWidth = (int)(basePictureWidth * _thumbnailZoom / 100.0);
-            int pictureHeight = (int)(basePictureHeight * _thumbnailZoom / 100.0);
-
-            var panel = new Panel
-            {
-                Width = panelWidth,
-                Height = panelHeight,
-                BorderStyle = BorderStyle.FixedSingle,
-                Margin = new Padding(10),
-                BackColor = Color.FromArgb(250, 250, 255) // Slight blue tint to distinguish series view
-            };
-
-            var pictureBox = new PictureBox
-            {
-                Width = pictureWidth,
-                Height = pictureHeight,
-                Location = new Point(10, 10),
-                SizeMode = PictureBoxSizeMode.Zoom,
-                BorderStyle = BorderStyle.FixedSingle
-            };
-
-            // Load cover image (same as comic panel)
-            if (!string.IsNullOrEmpty(representativeComic.CoverImagePath) && File.Exists(representativeComic.CoverImagePath))
-            {
-                try
-                {
-                    string cacheKey = $"{representativeComic.CoverImagePath}_{pictureWidth}x{pictureHeight}";
-                    Image? cachedImage = null;
-
-                    // Try to get from cache first with proper LRU tracking
-                    if (_imageCache.TryGetValue(cacheKey, out var cachedImageWrapper))
-                    {
-                        // Cache hit - update access order for true LRU
-                        _cacheStats.Hits++;
-                        UpdateCacheAccessOrder(cacheKey, cachedImageWrapper);
-                        cachedImage = cachedImageWrapper.Image;
-                    }
-                    else
-                    {
-                        // Cache miss - load and cache the image
-                        _cacheStats.Misses++;
-                        // Use optimized thumbnail creation
-                        cachedImage = CreateThumbnailOptimized(representativeComic.CoverImagePath, pictureWidth, pictureHeight);
-
-                        if (cachedImage != null)
-                        {
-                            // Create cached image wrapper
-                            var cachedWrapper = new CachedImage(cachedImage);
-
-                            // Implement LRU cache eviction if cache is full (by count or memory)
-                            EvictCacheIfNeeded(cachedWrapper.MemorySize);
-
-                            // Add to cache with access tracking
-                            var accessNode = _cacheAccessOrder.AddLast(cacheKey);
-                            cachedWrapper.AccessNode = accessNode;
-                            _imageCache[cacheKey] = cachedWrapper;
-                            _currentCacheMemoryBytes += cachedWrapper.MemorySize;
-                        }
-                        else
-                        {
-                            pictureBox.BackColor = Color.LightGray;
-                        }
-                    }
-
-                    if (cachedImage != null)
-                    {
-                        pictureBox.Image = cachedImage;
-                    }
-                    else
-                    {
-                        pictureBox.BackColor = Color.LightGray;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    DebugLogger.LogException($"Loading cover image for series '{representativeComic.Title}'", ex);
-                    pictureBox.BackColor = Color.LightGray;
-                }
-            }
-            else
-            {
-                pictureBox.BackColor = Color.LightGray;
-            }
-
-            int labelY = pictureHeight + 15;
-            int fontSize = Math.Max(7, (int)(9 * _thumbnailZoom / 100.0));
-
-            var label = new Label
-            {
-                Text = $"{representativeComic.Title}\n({totalCount} issue{(totalCount != 1 ? "s" : "")})",
-                Location = new Point(5, labelY),
-                Width = panelWidth - 10,
-                Height = panelHeight - labelY - 5,
-                TextAlign = ContentAlignment.TopCenter,
-                Font = new Font("Segoe UI", fontSize, FontStyle.Bold)
-            };
-
-            // Add index number label overlay on thumbnail
-            if (index > 0)
-            {
-                int indexFontSize = Math.Max(8, (int)(10 * _thumbnailZoom / 100.0));
-                var indexLabel = new Label
-                {
-                    Text = index.ToString(),
-                    Location = new Point(12, 12),
-                    AutoSize = true,
-                    BackColor = Color.FromArgb(200, 0, 0, 0),
-                    ForeColor = Color.White,
-                    Font = new Font("Segoe UI", indexFontSize, FontStyle.Bold),
-                    Padding = new Padding(4, 2, 4, 2),
-                    TextAlign = ContentAlignment.MiddleCenter
-                };
-                panel.Controls.Add(indexLabel);
-                indexLabel.BringToFront();
-            }
-
-            panel.Controls.Add(pictureBox);
-            panel.Controls.Add(label);
-            panel.Tag = representativeComic.Title; // Store series title
-            panel.Cursor = Cursors.Hand;
+            string seriesTitle = representativeComic.Title;
+            panel.Tag = new SeriesInfo(seriesTitle, totalCount);
 
             // Double-click to view series
-            panel.DoubleClick += (s, e) => ViewSeries(representativeComic.Title);
-            pictureBox.DoubleClick += (s, e) => ViewSeries(representativeComic.Title);
-            label.DoubleClick += (s, e) => ViewSeries(representativeComic.Title);
+            panel.DoubleClick += (s, e) => ViewSeries(seriesTitle);
+            pictureBox.DoubleClick += (s, e) => ViewSeries(seriesTitle);
+            label.DoubleClick += (s, e) => ViewSeries(seriesTitle);
 
-            var contextMenu = new ContextMenuStrip();
-            var viewSeriesItem = new ToolStripMenuItem($"View Series ({totalCount} issues)");
-            viewSeriesItem.Click += (s, e) => ViewSeries(representativeComic.Title);
-            contextMenu.Items.Add(viewSeriesItem);
-
-            var findMissingItem = new ToolStripMenuItem("Find Missing Issues");
-            findMissingItem.Click += async (s, e) => await FindMissingIssuesAsync(representativeComic.Title);
-            contextMenu.Items.Add(findMissingItem);
-
-            panel.ContextMenuStrip = contextMenu;
+            panel.ContextMenuStrip = GetSeriesContextMenu();
 
             return panel;
         }
@@ -1738,7 +1647,7 @@ namespace ComicBookCollector
             // Optimized method for instant page navigation using cache
             // This bypasses the full LoadComicBooks() process for speed
 
-            if (_allComics.Count == 0)
+            if (!_comicListLoaded)
             {
                 // No comics loaded, use full load
                 LoadComicBooks();
@@ -1747,22 +1656,7 @@ namespace ComicBookCollector
 
             // Show the cached page
             ShowCachedPage(_currentPage);
-
-            // Update pagination UI elements
-            int skip = (_currentPage - 1) * _pageSize;
-            int count = Math.Min(_pageSize, _allComics.Count - skip);
-
-            string pageInfo = $"Page {_currentPage} of {_totalPages}";
-            string rangeInfo = $"Showing {skip + 1}-{Math.Min(skip + count, _allComics.Count)} of {_allComics.Count} comics";
-
-            lblPageInfo.Text = pageInfo;
-            statusLabel.Text = $"{pageInfo} | {rangeInfo}";
-
-            // Enable/disable pagination buttons
-            btnFirstPage.Enabled = _currentPage > 1;
-            btnPrevPage.Enabled = _currentPage > 1;
-            btnNextPage.Enabled = _currentPage < _totalPages;
-            btnLastPage.Enabled = _currentPage < _totalPages;
+            UpdatePaginationUI();
 
             DebugLogger.Log($"Quick page navigation to page {_currentPage}");
         }
@@ -1828,10 +1722,27 @@ namespace ComicBookCollector
             var form = new ComicBookForm(_currentLibrary.Id, comic);
             if (form.ShowDialog() == DialogResult.OK)
             {
-                _context.SaveChanges();
+                SaveComic(comic);
                 LoadFilterOptions();
                 RefreshDisplay();
             }
+        }
+
+        /// <summary>
+        /// Saves a comic that may be detached (grid comics are loaded with AsNoTracking).
+        /// </summary>
+        private void SaveComic(ComicBook comic)
+        {
+            var tracked = _context.ComicBooks.Local.FirstOrDefault(c => c.Id == comic.Id);
+            if (tracked == null)
+            {
+                _context.ComicBooks.Update(comic);
+            }
+            else if (!ReferenceEquals(tracked, comic))
+            {
+                _context.Entry(tracked).CurrentValues.SetValues(comic);
+            }
+            _context.SaveChanges();
         }
 
         private void OpenComicReader(ComicBook comic)
@@ -1873,7 +1784,7 @@ namespace ComicBookCollector
                         if (dialog.ShowDialog() == DialogResult.OK)
                         {
                             comic.FilePath = dialog.FileName;
-                            _context.SaveChanges();
+                            SaveComic(comic);
                         }
                         else
                         {
@@ -1891,7 +1802,7 @@ namespace ComicBookCollector
                         if (dialog.ShowDialog() == DialogResult.OK)
                         {
                             comic.FilePath = dialog.SelectedPath;
-                            _context.SaveChanges();
+                            SaveComic(comic);
                         }
                         else
                         {
@@ -1915,50 +1826,17 @@ namespace ComicBookCollector
 
         private List<ComicBook> GetCurrentlyDisplayedComics()
         {
-            // Return the list of comics currently displayed (respecting filters)
-            var query = _context.ComicBooks.AsQueryable();
-
-            // Check if filters are applied
-            bool hasFilters = cmbFilterPublisher.SelectedIndex > 0 ||
-                             cmbFilterYear.SelectedIndex > 0 ||
-                             cmbFilterCondition.SelectedIndex > 0 ||
-                             !string.IsNullOrWhiteSpace(txtSearch.Text);
-
-            if (hasFilters)
+            // The grid's list already holds exactly what is displayed (series and filters applied)
+            if (_comicListLoaded && !IsUniqueSeriesGrid)
             {
-                // Apply search text filter
-                string searchText = txtSearch.Text.ToLower();
-                if (!string.IsNullOrWhiteSpace(searchText))
-                {
-                    query = query.Where(c => c.Title.ToLower().Contains(searchText) ||
-                                            c.Publisher.ToLower().Contains(searchText));
-                }
-
-                // Apply publisher filter
-                if (cmbFilterPublisher.SelectedIndex > 0)
-                {
-                    string selectedPublisher = cmbFilterPublisher.SelectedItem?.ToString() ?? string.Empty;
-                    query = query.Where(c => c.Publisher == selectedPublisher);
-                }
-
-                // Apply year filter
-                if (cmbFilterYear.SelectedIndex > 0)
-                {
-                    if (int.TryParse(cmbFilterYear.SelectedItem?.ToString(), out int selectedYear))
-                    {
-                        query = query.Where(c => c.Year == selectedYear);
-                    }
-                }
-
-                // Apply condition filter
-                if (cmbFilterCondition.SelectedIndex > 0)
-                {
-                    string selectedCondition = cmbFilterCondition.SelectedItem?.ToString() ?? string.Empty;
-                    query = query.Where(c => c.Condition == selectedCondition);
-                }
+                return new List<ComicBook>(_allComics);
             }
 
-            return query.OrderBy(c => c.Title).ThenBy(c => c.IssueNumber).ToList();
+            // Unique-series view: every comic matching the filters
+            return ApplyUiFilters(_context.ComicBooks.AsNoTracking())
+                .OrderBy(c => c.Title)
+                .ThenBy(c => c.IssueNumber)
+                .ToList();
         }
 
         private void ShowMetadata(ComicBook comic)
@@ -1977,35 +1855,10 @@ namespace ComicBookCollector
 
             if (result == DialogResult.Yes)
             {
-                // Remove all cached versions of this comic's cover (at different zoom levels)
-                if (!string.IsNullOrEmpty(comic.CoverImagePath))
-                {
-                    // Clear memory cache
-                    var cacheKeysToRemove = _imageCache.Keys
-                        .Where(k => k.StartsWith(comic.CoverImagePath + "_"))
-                        .ToList();
-
-                    foreach (var key in cacheKeysToRemove)
-                    {
-                        if (_imageCache.TryGetValue(key, out var cachedImage))
-                        {
-                            _currentCacheMemoryBytes -= cachedImage.MemorySize;
-                            cachedImage.Image?.Dispose();
-
-                            // Remove from access order tracking
-                            if (cachedImage.AccessNode != null)
-                            {
-                                _cacheAccessOrder.Remove(cachedImage.AccessNode);
-                            }
-                        }
-                        _imageCache.Remove(key);
-                    }
-
-                    // Clear disk cache
-                    _diskCache.InvalidateCacheForFile(comic.CoverImagePath);
-                }
-
-                _context.ComicBooks.Remove(comic);
+                // Cached thumbnails are left alone: they are keyed by cover path + size + timestamp,
+                // so they can never be shown for a different image, and the LRU ages them out.
+                var entity = _context.ComicBooks.Local.FirstOrDefault(c => c.Id == comic.Id) ?? comic;
+                _context.ComicBooks.Remove(entity);
                 _context.SaveChanges();
                 LoadFilterOptions();
                 RefreshDisplay();
@@ -2014,40 +1867,9 @@ namespace ComicBookCollector
 
         private void RefreshDisplay()
         {
-            // Reset to page 1 when refreshing display
+            // Re-query the list (filters and series are applied by the query) and show page 1
             _currentPage = 1;
-            _allComics.Clear(); // Force reload of comics
-            _lastDisplayedPage = -1; // Reset last displayed page tracking
-
-            // Clear page cache and remove all controls for clean refresh
-            foreach (var pageControls in _pageCache.Values)
-            {
-                foreach (var control in pageControls)
-                {
-                    if (flowLayoutPanel.Controls.Contains(control))
-                    {
-                        flowLayoutPanel.Controls.Remove(control);
-                    }
-                    control.Dispose();
-                }
-            }
-            _pageCache.Clear();
-            _inUseCacheKeysDirty = true; // Mark cache keys as needing rebuild
-
-            // Check if filters are applied
-            bool hasFilters = cmbFilterPublisher.SelectedIndex > 0 ||
-                             cmbFilterYear.SelectedIndex > 0 ||
-                             cmbFilterCondition.SelectedIndex > 0 ||
-                             !string.IsNullOrWhiteSpace(txtSearch.Text);
-
-            if (hasFilters)
-            {
-                ApplyFilters();
-            }
-            else
-            {
-                LoadComicBooks();
-            }
+            ReloadComicList();
         }
 
         private void btnSearch_Click(object sender, EventArgs e)
@@ -2064,7 +1886,7 @@ namespace ComicBookCollector
             _currentSeriesFilter = null;
             btnBackToSeries.Visible = false;
             lblCurrentView.Text = string.Empty;
-            LoadComicBooks();
+            RefreshDisplay();
         }
 
         private void btnViewMode_Click(object sender, EventArgs e)
@@ -2110,153 +1932,115 @@ namespace ComicBookCollector
             cmbFilterYear.SelectedIndex = 0;
             cmbFilterCondition.SelectedIndex = 0;
             txtSearch.Clear();
-            LoadComicBooks();
+            RefreshDisplay();
         }
 
         private void trackBarZoom_Scroll(object sender, EventArgs e)
         {
+            // Only update the label while the slider moves; the rebuild runs once it settles
+            lblZoom.Text = $"Zoom: {trackBarZoom.Value}%";
+            _zoomTimer?.Stop();
+            _zoomTimer?.Start();
+        }
+
+        private void ZoomTimer_Tick(object? sender, EventArgs e)
+        {
+            _zoomTimer?.Stop();
+
+            if (trackBarZoom.Value == _thumbnailZoom)
+                return;
+
+            // Keep the first visible item on screen across the zoom change
+            int firstItemIndex = (_currentPage - 1) * _pageSize;
+
             _thumbnailZoom = trackBarZoom.Value;
 
-            // Update the zoom label to show percentage
-            lblZoom.Text = $"Zoom: {_thumbnailZoom}%";
-
-            // Save zoom level to settings
+            // Save zoom level to this library's settings
             _settings.ThumbnailZoomLevel = _thumbnailZoom;
-            _settings.Save();
+            _settings.Save(_currentLibrary.Id);
 
-            // Recalculate page size based on new zoom
-            CalculatePageSize();
-
-            // Clear both image cache and page cache when zoom changes to force reload at new size
-            // Note: Disk cache remains intact and will provide thumbnails at new zoom level
+            // Thumbnails at the old size are no longer needed. The disk cache keeps them for next time.
             ClearImageCache();
-            _pageCache.Clear();
-            _inUseCacheKeysDirty = true; // Mark cache keys as needing rebuild after zoom change
 
-            // Refresh the display with new sizes and page size
-            if (flowLayoutPanel.Controls.Count > 0)
+            CalculatePageSize();
+            _currentPage = firstItemIndex / _pageSize + 1;
+
+            // The comic list itself is unchanged, so rebuild the grid without re-querying
+            if (_comicListLoaded)
             {
-                RefreshDisplay();
+                LoadComicBooks();
             }
         }
 
-        private void UpdateCacheAccessOrder(string cacheKey, CachedImage cachedImage)
+        private void UpdateCacheAccessOrder(CachedImage cachedImage)
         {
-            // Move to end of access list (most recently used)
-            if (cachedImage.AccessNode != null)
+            // Move the existing node to the end of the access list (most recently used)
+            var node = cachedImage.AccessNode;
+            if (node != null && node.List == _cacheAccessOrder)
             {
-                _cacheAccessOrder.Remove(cachedImage.AccessNode);
+                _cacheAccessOrder.Remove(node);
+                _cacheAccessOrder.AddLast(node);
             }
-
-            var newNode = _cacheAccessOrder.AddLast(cacheKey);
-            cachedImage.AccessNode = newNode;
             cachedImage.LastAccessed = DateTime.Now;
         }
 
         private void EvictCacheIfNeeded(long newImageMemorySize)
         {
-            // Evict images until we have room for the new image
             long maxMemoryBytes = MAX_CACHE_MEMORY_MB * 1024 * 1024;
 
-            // PERFORMANCE OPTIMIZATION: Only rebuild inUseCacheKeys when page cache changes
-            // This prevents iterating through all cached controls (up to 72) for every thumbnail add
-            if (_inUseCacheKeysDirty)
+            // Walk from least to most recently used, evicting entries that no panel is showing.
+            // Pinned (displayed) images are skipped in place, so their LRU position is untouched,
+            // and the walk ends when the cache fits or every remaining entry is in use.
+            var node = _cacheAccessOrder.First;
+            while (node != null &&
+                   (_imageCache.Count >= MAX_CACHE_SIZE || _currentCacheMemoryBytes + newImageMemorySize > maxMemoryBytes))
             {
-                _inUseCacheKeys.Clear();
+                var next = node.Next;
+                string cacheKey = node.Value;
 
-                int pictureWidth = (int)(160 * _thumbnailZoom / 100.0);
-                int pictureHeight = (int)(220 * _thumbnailZoom / 100.0);
-
-                foreach (var pageControls in _pageCache.Values)
+                if (_imageCache.TryGetValue(cacheKey, out var cached) && _pinnedImages.ContainsKey(cached.Image))
                 {
-                    foreach (var control in pageControls)
-                    {
-                        if (!control.IsDisposed && control.Tag is ComicBook comic && !string.IsNullOrEmpty(comic.CoverImagePath))
-                        {
-                            string cacheKey = $"{comic.CoverImagePath}_{pictureWidth}x{pictureHeight}";
-                            _inUseCacheKeys.Add(cacheKey);
-                        }
-                    }
-                }
-
-                _inUseCacheKeysDirty = false;
-            }
-
-            while (_imageCache.Count >= MAX_CACHE_SIZE || 
-                   (_currentCacheMemoryBytes + newImageMemorySize) > maxMemoryBytes)
-            {
-                if (_cacheAccessOrder.First == null)
-                    break;
-
-                // Remove least recently used image (first in list)
-                var oldestKey = _cacheAccessOrder.First.Value;
-
-                // Skip evicting images that are currently in use by cached page controls
-                if (_inUseCacheKeys.Contains(oldestKey))
-                {
-                    // Move to end to try next oldest
-                    _cacheAccessOrder.RemoveFirst();
-                    _cacheAccessOrder.AddLast(oldestKey);
-
-                    // If we've cycled through all entries and all are in use, we need to break
-                    // to avoid infinite loop (we'll exceed cache size temporarily)
-                    if (_cacheAccessOrder.Last?.Value == oldestKey)
-                    {
-                        DebugLogger.Log($"Warning: Cache is full but all images are in use. Allowing temporary cache size increase.");
-                        break;
-                    }
+                    node = next;
                     continue;
                 }
 
-                _cacheAccessOrder.RemoveFirst();
+                _cacheAccessOrder.Remove(node);
 
-                if (_imageCache.TryGetValue(oldestKey, out var oldCachedImage))
+                if (cached != null)
                 {
-                    _currentCacheMemoryBytes -= oldCachedImage.MemorySize;
-                    oldCachedImage.Image?.Dispose();
-                    _imageCache.Remove(oldestKey);
+                    _currentCacheMemoryBytes -= cached.MemorySize;
+                    cached.Image.Dispose();
+                    _imageCache.Remove(cacheKey);
                     _cacheStats.Evictions++;
 
                     if (_globalSettings.VerboseDebugLogging)
                     {
-                        DebugLogger.Log($"Evicted cache entry: {oldestKey} (Memory: {oldCachedImage.MemorySize / 1024}KB, Total cache: {_currentCacheMemoryBytes / (1024 * 1024)}MB)");
+                        DebugLogger.Log($"Evicted cache entry: {cacheKey} (Memory: {cached.MemorySize / 1024}KB, Total cache: {_currentCacheMemoryBytes / (1024 * 1024)}MB)");
                     }
                 }
+
+                node = next;
             }
         }
 
+        /// <summary>
+        /// Disposes the whole grid (so no control still shows a cached image) and then every cached image.
+        /// </summary>
         private void ClearImageCache()
         {
-            // CRITICAL: Clear all PictureBox.Image references in cached pages first
-            // This prevents "Parameter is not valid" exceptions when images are disposed
-            foreach (var pageControls in _pageCache.Values)
-            {
-                foreach (var control in pageControls)
-                {
-                    if (!control.IsDisposed)
-                    {
-                        foreach (Control child in control.Controls)
-                        {
-                            if (child is PictureBox pictureBox)
-                            {
-                                pictureBox.Image = null;
-                            }
-                        }
-                    }
-                }
-            }
+            ClearFlowPanel();
 
-            // Now safe to dispose cached images
             foreach (var cachedImage in _imageCache.Values)
             {
-                cachedImage?.Image?.Dispose();
+                cachedImage.Image.Dispose();
             }
             _imageCache.Clear();
             _cacheAccessOrder.Clear();
+            _pinnedImages.Clear();
             _currentCacheMemoryBytes = 0;
 
             // Log final statistics before clearing
-            if (_globalSettings.VerboseDebugLogging && (_cacheStats.Hits + _cacheStats.Misses) > 0)
+            if (_globalSettings != null && _globalSettings.VerboseDebugLogging && (_cacheStats.Hits + _cacheStats.Misses) > 0)
             {
                 DebugLogger.Log($"Cache statistics before clear - Hits: {_cacheStats.Hits}, Misses: {_cacheStats.Misses}, Hit rate: {_cacheStats.HitRate:F1}%, Evictions: {_cacheStats.Evictions}");
             }
@@ -2282,7 +2066,7 @@ namespace ComicBookCollector
             lblSelectionCount.Visible = true;
 
             UpdateSelectionUI();
-            RefreshDisplay();
+            LoadComicBooks(); // Rebuild panels with checkboxes; the comic list is unchanged
         }
 
         private void btnCancelSelection_Click(object sender, EventArgs e)
@@ -2302,7 +2086,7 @@ namespace ComicBookCollector
             btnCancelSelection.Visible = false;
             lblSelectionCount.Visible = false;
 
-            RefreshDisplay();
+            LoadComicBooks(); // Rebuild panels without checkboxes; the comic list is unchanged
         }
 
         private void btnBulkEdit_Click(object sender, EventArgs e)
@@ -2336,81 +2120,8 @@ namespace ComicBookCollector
 
         private void ApplyFilters()
         {
-            // Suspend layout for better performance
-            flowLayoutPanel.SuspendLayout();
-
-            try
-            {
-                flowLayoutPanel.Controls.Clear();
-
-                var query = _context.ComicBooks.AsQueryable();
-
-                // Apply series filter if viewing a specific series
-                if (_currentSeriesFilter != null)
-                {
-                    query = query.Where(c => c.Title == _currentSeriesFilter);
-                }
-
-                // Apply search text filter
-                string searchText = txtSearch.Text.ToLower();
-                if (!string.IsNullOrWhiteSpace(searchText))
-                {
-                    query = query.Where(c => c.Title.ToLower().Contains(searchText) ||
-                                            c.Publisher.ToLower().Contains(searchText));
-                }
-
-                // Apply publisher filter
-                if (cmbFilterPublisher.SelectedIndex > 0)
-                {
-                    string selectedPublisher = cmbFilterPublisher.SelectedItem?.ToString() ?? string.Empty;
-                    query = query.Where(c => c.Publisher == selectedPublisher);
-                }
-
-                // Apply year filter
-                if (cmbFilterYear.SelectedIndex > 0)
-                {
-                    if (int.TryParse(cmbFilterYear.SelectedItem?.ToString(), out int selectedYear))
-                    {
-                        query = query.Where(c => c.Year == selectedYear);
-                    }
-                }
-
-                // Apply condition filter
-                if (cmbFilterCondition.SelectedIndex > 0)
-                {
-                    string selectedCondition = cmbFilterCondition.SelectedItem?.ToString() ?? string.Empty;
-                    query = query.Where(c => c.Condition == selectedCondition);
-                }
-
-                var comicBooks = query
-                    .OrderBy(c => c.Title)
-                    .ThenBy(c => c.IssueNumber)
-                    .ToList();
-
-                foreach (var comic in comicBooks)
-                {
-                    var panel = CreateComicPanel(comic);
-                    flowLayoutPanel.Controls.Add(panel);
-                }
-
-                // Show result count
-                if (comicBooks.Count == 0)
-                {
-                    var noResultsLabel = new Label
-                    {
-                        Text = "No comics match the selected filters.",
-                        Font = new Font("Segoe UI", 12, FontStyle.Italic),
-                        ForeColor = Color.Gray,
-                        AutoSize = true,
-                        Margin = new Padding(20)
-                    };
-                    flowLayoutPanel.Controls.Add(noResultsLabel);
-                }
-            }
-            finally
-            {
-                flowLayoutPanel.ResumeLayout(true);
-            }
+            // Filters are applied by the paginated grid query
+            RefreshDisplay();
         }
 
         private async void btnRelink_Click(object sender, EventArgs e)
@@ -2512,7 +2223,7 @@ namespace ComicBookCollector
                     }
                 });
 
-                LoadComicBooks();
+                ReloadComicList();
             }
             catch (Exception ex)
             {
@@ -2748,7 +2459,7 @@ namespace ComicBookCollector
                     }
                 });
 
-                LoadComicBooks();
+                ReloadComicList();
             }
             catch (Exception ex)
             {
@@ -2835,51 +2546,62 @@ namespace ComicBookCollector
 
             try
             {
-                // Run the scan on background thread
-                var importer = new CbrImporter(_settings);
-                var comics = await importer.ScanFolderAsync(folderToScan, progress);
+                // Load duplicate-detection keys once, instead of hashing and querying per imported comic
+                var existingComics = await _context.ComicBooks
+                    .AsNoTracking()
+                    .Select(c => new { c.Id, c.Title, c.IssueNumber, c.Publisher, c.FileHash, c.FileSize, c.FilePath })
+                    .ToListAsync();
 
-                progressForm.UpdateProgress($"\nFound {comics.Count} comic books.");
+                var existingPaths = new HashSet<string>(
+                    existingComics.Where(c => !string.IsNullOrEmpty(c.FilePath)).Select(c => c.FilePath),
+                    StringComparer.OrdinalIgnoreCase);
+                var existingByHash = new Dictionary<(long Size, string Hash), int>();
+                foreach (var c in existingComics.Where(c => !string.IsNullOrEmpty(c.FileHash)))
+                {
+                    existingByHash.TryAdd((c.FileSize, c.FileHash), c.Id);
+                }
+                var existingMetadata = new HashSet<(string Title, int Issue, string Publisher)>(
+                    existingComics.Select(c => (c.Title, c.IssueNumber, c.Publisher)));
+
+                // Run the scan on background thread; files already in the library are not re-processed
+                var importer = new CbrImporter(_settings);
+                var comics = await importer.ScanFolderAsync(folderToScan, progress, existingPaths);
+
+                progressForm.UpdateProgress($"\nFound {comics.Count} new comic books.");
                 progressForm.UpdateProgress("Checking for duplicates...");
 
                 int added = 0;
                 int skipped = 0;
                 int duplicatesHash = 0;
 
-                // Database operations on UI thread
                 foreach (var comic in comics)
                 {
-                    // DUPLICATE CHECK: First check by file hash (fast and accurate)
-                    ComicBook? duplicate = null;
-
-                    if (!string.IsNullOrEmpty(comic.FileHash))
+                    // DUPLICATE CHECK: file hash (computed once during the scan) + size
+                    if (!string.IsNullOrEmpty(comic.FileHash) &&
+                        existingByHash.TryGetValue((comic.FileSize, comic.FileHash), out int duplicateId))
                     {
-                        duplicate = await FileHashService.CheckForDuplicateAsync(comic.FilePath, _context);
-
-                        if (duplicate != null)
-                        {
-                            progressForm.UpdateProgress($"Duplicate detected (hash match): {comic.Title} #{comic.IssueNumber} (same as #{duplicate.Id})");
-                            duplicatesHash++;
-                            skipped++;
-                            continue;
-                        }
+                        string sameAs = duplicateId > 0 ? $"same as #{duplicateId}" : "duplicate within this import";
+                        progressForm.UpdateProgress($"Duplicate detected (hash match): {comic.Title} #{comic.IssueNumber} ({sameAs})");
+                        duplicatesHash++;
+                        skipped++;
+                        continue;
                     }
 
-                    // Fallback: Check by metadata (title, issue, publisher) for comics without hash
-                    var existing = await _context.ComicBooks.FirstOrDefaultAsync(c =>
-                        c.Title == comic.Title &&
-                        c.IssueNumber == comic.IssueNumber &&
-                        c.Publisher == comic.Publisher);
-
-                    if (existing == null)
-                    {
-                        _context.ComicBooks.Add(comic);
-                        added++;
-                    }
-                    else
+                    // Fallback: metadata match (title, issue, publisher)
+                    if (!existingMetadata.Add((comic.Title, comic.IssueNumber, comic.Publisher)))
                     {
                         progressForm.UpdateProgress($"Duplicate detected (metadata match): {comic.Title} #{comic.IssueNumber}");
                         skipped++;
+                        continue;
+                    }
+
+                    _context.ComicBooks.Add(comic);
+                    added++;
+
+                    // Also catch duplicates within this import batch
+                    if (!string.IsNullOrEmpty(comic.FileHash))
+                    {
+                        existingByHash.TryAdd((comic.FileSize, comic.FileHash), 0);
                     }
                 }
 
@@ -2902,7 +2624,7 @@ namespace ComicBookCollector
                 });
 
                 LoadFilterOptions();
-                LoadComicBooks();
+                ReloadComicList();
             }
             catch (Exception ex)
             {
@@ -3430,20 +3152,17 @@ namespace ComicBookCollector
 
             try
             {
-                // Clear all comics
-                var allComics = _context.ComicBooks.ToList();
-                _context.ComicBooks.RemoveRange(allComics);
-                _context.SaveChanges();
+                // Clear all comics with a single DELETE (no need to load them first)
+                int removedCount = _context.ComicBooks.ExecuteDelete();
+                _context.ChangeTracker.Clear();
 
                 // Clear all caches
                 _allComics.Clear();
-                _pageCache.Clear();
-                _inUseCacheKeysDirty = true; // Mark cache keys as needing rebuild
                 ClearImageCache();
 
                 MessageBox.Show(
                     $"Database cleared successfully!\n\n" +
-                    $"{allComics.Count} comic records removed.",
+                    $"{removedCount} comic records removed.",
                     "Database Cleared",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
@@ -3571,23 +3290,8 @@ namespace ComicBookCollector
 
             try
             {
-                // Clear memory cache
+                // Clear memory cache (this also disposes the grid and page cache)
                 ClearImageCache();
-
-                // Clear page cache
-                foreach (var pageControls in _pageCache.Values)
-                {
-                    foreach (var control in pageControls)
-                    {
-                        if (flowLayoutPanel.Controls.Contains(control))
-                        {
-                            flowLayoutPanel.Controls.Remove(control);
-                        }
-                        control.Dispose();
-                    }
-                }
-                _pageCache.Clear();
-                _inUseCacheKeysDirty = true; // Mark cache keys as needing rebuild
 
                 // Clear disk cache
                 _diskCache.ClearCache();
@@ -3616,7 +3320,12 @@ namespace ComicBookCollector
 
         private async void rebuildCacheToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            var allComicsForCache = _context.ComicBooks.ToList();
+            var allComicsForCache = _context.ComicBooks
+                .AsNoTracking()
+                .Where(c => c.CoverImagePath != "")
+                .Select(c => c.CoverImagePath)
+                .Distinct()
+                .ToList();
 
             if (allComicsForCache.Count == 0)
             {
@@ -3629,9 +3338,9 @@ namespace ComicBookCollector
             }
 
             var result = MessageBox.Show(
-                $"This will rebuild the thumbnail cache for all {allComicsForCache.Count} comics.\n\n" +
+                $"This will rebuild the thumbnail cache for all {allComicsForCache.Count} cover images.\n\n" +
                 "This process will:\n" +
-                "• Clear existing caches\n" +
+                "• Clear the disk cache\n" +
                 "• Pre-generate thumbnails at current zoom level\n" +
                 "• Save thumbnails to disk for faster loading\n\n" +
                 "This may take several minutes depending on collection size.\n\n" +
@@ -3650,62 +3359,52 @@ namespace ComicBookCollector
 
             try
             {
-                // Clear existing caches first
-                progressForm.UpdateProgress("Clearing existing caches...");
-                ClearImageCache();
+                // Only the disk cache is rebuilt; thumbnails already in memory are still valid
+                progressForm.UpdateProgress("Clearing disk cache...");
                 _diskCache.ClearCache();
 
-                progressForm.UpdateProgress($"\nRebuilding cache for {allComicsForCache.Count} comics...\n");
+                progressForm.UpdateProgress($"\nRebuilding cache for {allComicsForCache.Count} cover images...\n");
 
-                int pictureWidth = (int)(160 * _thumbnailZoom / 100.0);
-                int pictureHeight = (int)(220 * _thumbnailZoom / 100.0);
+                var (pictureWidth, pictureHeight) = GetThumbnailSize();
+                int total = allComicsForCache.Count;
 
                 int processed = 0;
                 int succeeded = 0;
                 int failed = 0;
+                IProgress<string> progressReporter = progress;
 
                 await Task.Run(() =>
                 {
-                    foreach (var comic in allComicsForCache)
+                    Parallel.ForEach(allComicsForCache, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, coverPath =>
                     {
-                        processed++;
-
-                        if (string.IsNullOrEmpty(comic.CoverImagePath) || !File.Exists(comic.CoverImagePath))
-                        {
-                            if (processed % 50 == 0)
-                            {
-                                ((IProgress<string>)progress).Report($"Progress: {processed}/{allComicsForCache.Count} ({processed * 100 / allComicsForCache.Count}%)");
-                            }
-                            continue;
-                        }
-
                         try
                         {
-                            // Generate thumbnail
-                            var thumbnail = CreateThumbnailOptimized(comic.CoverImagePath, pictureWidth, pictureHeight);
-
-                            if (thumbnail != null)
+                            if (!File.Exists(coverPath))
                             {
-                                thumbnail.Dispose(); // Already saved to disk by CreateThumbnailOptimized
-                                succeeded++;
+                                Interlocked.Increment(ref failed);
                             }
                             else
                             {
-                                failed++;
-                            }
-
-                            // Update progress every 10 comics
-                            if (processed % 10 == 0)
-                            {
-                                ((IProgress<string>)progress).Report($"Progress: {processed}/{allComicsForCache.Count} ({processed * 100 / allComicsForCache.Count}%) - {succeeded} succeeded, {failed} failed");
+                                // Decodes, resizes and writes the JPEG to the disk cache (no GDI+ image needed)
+                                using var thumbnail = GenerateThumbnailBitmap(coverPath, pictureWidth, pictureHeight);
+                                if (thumbnail != null)
+                                    Interlocked.Increment(ref succeeded);
+                                else
+                                    Interlocked.Increment(ref failed);
                             }
                         }
                         catch (Exception ex)
                         {
-                            failed++;
-                            DebugLogger.LogException($"Error caching thumbnail for {comic.Title} #{comic.IssueNumber}", ex);
+                            Interlocked.Increment(ref failed);
+                            DebugLogger.LogException($"Error caching thumbnail for {coverPath}", ex);
                         }
-                    }
+
+                        int done = Interlocked.Increment(ref processed);
+                        if (done % 25 == 0 || done == total)
+                        {
+                            progressReporter.Report($"Progress: {done}/{total} ({done * 100 / total}%) - {Volatile.Read(ref succeeded)} succeeded, {Volatile.Read(ref failed)} failed");
+                        }
+                    });
                 });
 
                 progressForm.UpdateProgress($"\n\nCache rebuild complete!");
@@ -3744,11 +3443,24 @@ namespace ComicBookCollector
                 return;
             }
 
-            // Count how many comics need hash updates
-            int needsUpdate = allComics.Count(c => string.IsNullOrEmpty(c.FileHash) && !string.IsNullOrEmpty(c.FilePath) && File.Exists(c.FilePath));
+            // Only comics without a hash are processed (re-hashing the whole library reads every byte again)
+            var comicsToHash = allComics
+                .Where(c => string.IsNullOrEmpty(c.FileHash) && !string.IsNullOrEmpty(c.FilePath))
+                .ToList();
+            int needsUpdate = comicsToHash.Count;
+
+            if (needsUpdate == 0)
+            {
+                MessageBox.Show(
+                    "All comics already have file hashes.",
+                    "Update File Hashes",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
 
             var result = MessageBox.Show(
-                $"This will compute file hashes for all comics in your collection.\n\n" +
+                $"This will compute file hashes for comics that do not have one yet.\n\n" +
                 $"Total comics: {allComics.Count}\n" +
                 $"Comics needing hash update: {needsUpdate}\n\n" +
                 "File hashes are used for:\n" +
@@ -3771,7 +3483,7 @@ namespace ComicBookCollector
 
             try
             {
-                progressForm.UpdateProgress($"Updating file hashes for {allComics.Count} comics...\n");
+                progressForm.UpdateProgress($"Updating file hashes for {comicsToHash.Count} comics...\n");
 
                 int processed = 0;
                 int updated = 0;
@@ -3780,7 +3492,7 @@ namespace ComicBookCollector
 
                 await Task.Run(async () =>
                 {
-                    foreach (var comic in allComics)
+                    foreach (var comic in comicsToHash)
                     {
                         processed++;
 
@@ -3790,7 +3502,7 @@ namespace ComicBookCollector
                             skipped++;
                             if (processed % 50 == 0)
                             {
-                                ((IProgress<string>)progress).Report($"Progress: {processed}/{allComics.Count} ({processed * 100 / allComics.Count}%)");
+                                ((IProgress<string>)progress).Report($"Progress: {processed}/{comicsToHash.Count} ({processed * 100 / comicsToHash.Count}%)");
                             }
                             continue;
                         }
@@ -3806,7 +3518,7 @@ namespace ComicBookCollector
                             // Update progress every 10 comics
                             if (processed % 10 == 0)
                             {
-                                ((IProgress<string>)progress).Report($"Progress: {processed}/{allComics.Count} ({processed * 100 / allComics.Count}%) - {updated} updated, {skipped} skipped, {failed} failed");
+                                ((IProgress<string>)progress).Report($"Progress: {processed}/{comicsToHash.Count} ({processed * 100 / comicsToHash.Count}%) - {updated} updated, {skipped} skipped, {failed} failed");
                             }
                         }
                         catch (Exception ex)
@@ -3846,6 +3558,8 @@ namespace ComicBookCollector
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            _isClosing = true;
+
             // Log final cache statistics
             if (_cacheStats.Hits + _cacheStats.Misses > 0)
             {
@@ -3861,18 +3575,25 @@ namespace ComicBookCollector
                 _resizeTimer = null;
             }
 
-            // Clean up image cache
+            if (_zoomTimer != null)
+            {
+                _zoomTimer.Stop();
+                _zoomTimer.Dispose();
+                _zoomTimer = null;
+            }
+
+            // Invalidate any in-flight prefetch, then dispose the grid, page cache and image cache
+            _viewGeneration++;
             ClearImageCache();
 
-            // Clean up page cache
-            foreach (var page in _pageCache.Values)
+            // Shared UI resources (safe to dispose now that no control uses them)
+            _comicContextMenu?.Dispose();
+            _seriesContextMenu?.Dispose();
+            foreach (var font in _fonts.Values)
             {
-                foreach (var control in page)
-                {
-                    control.Dispose();
-                }
+                font.Dispose();
             }
-            _pageCache.Clear();
+            _fonts.Clear();
 
             _context.Dispose();
             base.OnFormClosing(e);
