@@ -91,7 +91,7 @@ namespace ComicBookCollector
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Failed to save library configuration: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Dialogs.Error(null, $"Failed to save library configuration: {ex.Message}", "Error");
             }
         }
 
@@ -137,17 +137,16 @@ namespace ComicBookCollector
         {
             if (Libraries.Count <= 1)
             {
-                MessageBox.Show("Cannot delete the last library. At least one library must exist.", "Cannot Delete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Dialogs.Warn(null, "Cannot delete the last library. At least one library must exist.", "Cannot Delete");
                 return false;
             }
 
-            var result = MessageBox.Show(
+            bool confirmed = Dialogs.Confirm(null,
                 $"Are you sure you want to remove the library '{library.Name}'?{(deleteFiles ? "\n\nWARNING: This will permanently delete the database and cache files!" : "")}",
                 "Confirm Remove Library",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning);
+                System.Windows.MessageBoxImage.Warning);
 
-            if (result == DialogResult.Yes)
+            if (confirmed)
             {
                 Libraries.Remove(library);
 
@@ -176,7 +175,7 @@ namespace ComicBookCollector
                     }
                     catch (Exception ex)
                     {
-                        MessageBox.Show($"Library removed but failed to delete some files: {ex.Message}", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        Dialogs.Warn(null, $"Library removed but failed to delete some files: {ex.Message}", "Warning");
                     }
                 }
 

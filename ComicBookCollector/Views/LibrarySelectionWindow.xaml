@@ -1,0 +1,38 @@
+<Window x:Class="ComicBookCollector.LibrarySelectionWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Select Library" Width="560" Height="460" MinWidth="460" MinHeight="360"
+        WindowStartupLocation="CenterScreen" Loaded="Window_Loaded">
+    <Grid Margin="{StaticResource DialogPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+
+        <TextBlock Grid.ColumnSpan="2" Text="Choose a comic library" Style="{StaticResource SectionHeaderStyle}" />
+
+        <ListBox x:Name="LibrariesList" Grid.Row="1" DisplayMemberPath="Name"
+                 SelectionChanged="LibrariesList_SelectionChanged" MouseDoubleClick="LibrariesList_MouseDoubleClick" />
+
+        <StackPanel Grid.Row="1" Grid.Column="1" Margin="12,0,0,0">
+            <Button x:Name="NewButton" Content="New..." MinWidth="100" Click="New_Click" />
+            <Button x:Name="RenameButton" Content="Rename..." MinWidth="100" Margin="0,8,0,0" Click="Rename_Click" />
+            <Button x:Name="DeleteButton" Content="Delete..." MinWidth="100" Margin="0,8,0,0" Click="Delete_Click" />
+        </StackPanel>
+
+        <TextBlock x:Name="StatsText" Grid.Row="2" Grid.ColumnSpan="2" Margin="0,12,0,0" TextWrapping="Wrap"
+                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Select a library to view details" />
+
+        <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <Button x:Name="OpenButton" Content="Open" MinWidth="90" IsDefault="True" Click="Open_Click"
+                    Style="{StaticResource AccentButtonStyle}" />
+            <Button Content="Cancel" MinWidth="90" Margin="8,0,0,0" IsCancel="True" />
+        </StackPanel>
+    </Grid>
+</Window>

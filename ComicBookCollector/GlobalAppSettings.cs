@@ -64,7 +64,7 @@ namespace ComicBookCollector
             catch (Exception ex)
             {
                 DebugLogger.LogException("Saving global settings", ex);
-                MessageBox.Show($"Failed to save global settings: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Dialogs.Error(null, $"Failed to save global settings: {ex.Message}", "Error");
             }
         }
 

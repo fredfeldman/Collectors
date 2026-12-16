@@ -1,0 +1,90 @@
+<Window x:Class="ComicBookCollector.ValidationResultsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Comic Collection Validation Results"
+        Width="1000" Height="650" MinWidth="700" MinHeight="450"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        PreviewKeyDown="Window_PreviewKeyDown">
+    <Window.Resources>
+        <!-- Semi-transparent tints read well in light and dark themes -->
+        <SolidColorBrush x:Key="ErrorRowBrush" Color="#33E53935" />
+        <SolidColorBrush x:Key="WarningRowBrush" Color="#33FBC02D" />
+        <SolidColorBrush x:Key="ValidRowBrush" Color="#2943A047" />
+    </Window.Resources>
+    <Grid Margin="{StaticResource DialogPadding}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="3*" MinHeight="120" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="2*" MinHeight="80" />
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" LastChildFill="False">
+            <Button DockPanel.Dock="Left" x:Name="btnShowProblems" Content="Show Problems" MinWidth="120"
+                    Margin="0,0,8,0" Click="BtnShowProblems_Click" />
+            <Button DockPanel.Dock="Left" x:Name="btnShowAll" Content="Show All" MinWidth="120"
+                    Click="BtnShowAll_Click" />
+            <Button DockPanel.Dock="Right" x:Name="btnClose" Content="Close" MinWidth="100"
+                    Click="BtnClose_Click" />
+            <Button DockPanel.Dock="Right" x:Name="btnExport" Content="Export Report" MinWidth="120"
+                    Margin="0,0,8,0" Click="BtnExport_Click" />
+        </DockPanel>
+
+        <TextBlock Grid.Row="1" x:Name="lblSummary" FontSize="14" FontWeight="Bold" Margin="0,12,0,8"
+                   Text="Summary" />
+
+        <DataGrid Grid.Row="2" x:Name="listViewResults"
+                  AutoGenerateColumns="False" IsReadOnly="True"
+                  CanUserAddRows="False" CanUserDeleteRows="False"
+                  SelectionMode="Single" SelectionUnit="FullRow"
+                  HeadersVisibility="Column" GridLinesVisibility="All"
+                  SelectionChanged="ListViewResults_SelectionChanged">
+            <DataGrid.RowStyle>
+                <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+                    <!-- Tint only unselected rows so the theme's selection visual still shows -->
+                    <Style.Triggers>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding Level}" Value="Error" />
+                                <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource Self}}" Value="False" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter Property="Background" Value="{StaticResource ErrorRowBrush}" />
+                        </MultiDataTrigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding Level}" Value="Warning" />
+                                <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource Self}}" Value="False" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter Property="Background" Value="{StaticResource WarningRowBrush}" />
+                        </MultiDataTrigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding Level}" Value="Valid" />
+                                <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource Self}}" Value="False" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter Property="Background" Value="{StaticResource ValidRowBrush}" />
+                        </MultiDataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </DataGrid.RowStyle>
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="" Binding="{Binding StatusIcon}" Width="40" />
+                <DataGridTextColumn Header="Title" Binding="{Binding Title}" Width="*" MinWidth="200" />
+                <DataGridTextColumn Header="Issue #" Binding="{Binding IssueNumber}" Width="80" />
+                <DataGridTextColumn Header="Status" Binding="{Binding Summary}" Width="220" />
+                <DataGridTextColumn Header="Images" Binding="{Binding Images}" Width="90" />
+                <DataGridTextColumn Header="File Size" Binding="{Binding FileSize}" Width="100" />
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <GridSplitter Grid.Row="3" Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                      Background="Transparent" ResizeBehavior="PreviousAndNext" ResizeDirection="Rows" />
+
+        <TextBox Grid.Row="4" x:Name="txtDetails" IsReadOnly="True" AcceptsReturn="True"
+                 TextWrapping="NoWrap" FontFamily="Consolas" FontSize="13"
+                 VerticalContentAlignment="Top"
+                 HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" />
+    </Grid>
+</Window>

@@ -1,0 +1,238 @@
+<Window x:Class="ComicBookCollector.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:ComicBookCollector"
+        Title="Comic Book Collector" Width="1400" Height="900" MinWidth="900" MinHeight="600"
+        WindowState="Maximized" WindowStartupLocation="CenterScreen"
+        Loaded="Window_Loaded" Closing="Window_Closing" PreviewKeyDown="Window_PreviewKeyDown"
+        DpiChanged="Window_DpiChanged">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+
+        <!-- Comic tile context menu -->
+        <ContextMenu x:Key="ComicContextMenu" x:Shared="False">
+            <MenuItem Header="Read Comic" Click="ReadComic_Click" FontWeight="SemiBold" />
+            <MenuItem Header="View Metadata" Click="ViewMetadata_Click" />
+            <Separator />
+            <MenuItem Header="Edit" Click="EditComic_Click" />
+            <MenuItem Header="Delete" Click="DeleteComic_Click" />
+        </ContextMenu>
+
+        <!-- Series tile context menu -->
+        <ContextMenu x:Key="SeriesContextMenu" x:Shared="False">
+            <MenuItem Header="{Binding ViewSeriesHeader}" Click="ViewSeries_Click" FontWeight="SemiBold" />
+            <MenuItem Header="Find Missing Issues" Click="FindMissingIssues_Click" />
+        </ContextMenu>
+
+        <DataTemplate x:Key="TileTemplate" DataType="{x:Type local:ComicTileViewModel}">
+            <Border x:Name="Card" Width="{Binding Metrics.TileWidth}" Height="{Binding Metrics.TileHeight}"
+                    Margin="{Binding Metrics.TileMargin}" CornerRadius="8" BorderThickness="1" Cursor="Hand"
+                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    ContextMenu="{StaticResource ComicContextMenu}"
+                    MouseLeftButtonDown="Tile_MouseLeftButtonDown" ToolTip="{Binding Caption}">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Cover -->
+                    <Border x:Name="CoverFrame" Width="{Binding Metrics.ThumbWidth}" Height="{Binding Metrics.ThumbHeight}"
+                            CornerRadius="4" Background="{DynamicResource SubtleFillColorSecondaryBrush}" ClipToBounds="True">
+                        <Grid>
+                            <Image Source="{Binding Thumbnail}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"
+                                   SnapsToDevicePixels="True" />
+                            <TextBlock x:Name="Placeholder" Text="{Binding PlaceholderText}" TextAlignment="Center"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                            <!-- Index badge -->
+                            <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="4" CornerRadius="4"
+                                    Background="#C8000000" Padding="5,1"
+                                    Visibility="{Binding ShowIndex, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="{Binding Index}" Foreground="White" FontWeight="Bold"
+                                           FontSize="{Binding Metrics.IndexFontSize}" />
+                            </Border>
+                            <!-- Selection check box -->
+                            <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="4" CornerRadius="4" Padding="4,2,0,2"
+                                    Background="{DynamicResource SolidBackgroundFillColorBaseBrush}"
+                                    Visibility="{Binding IsSelectionMode, Converter={StaticResource BoolToVisibility}}">
+                                <CheckBox MinWidth="0" MinHeight="0" Padding="0" Margin="0"
+                                          IsChecked="{Binding IsSelected, Mode=TwoWay}" ToolTip="Select" />
+                            </Border>
+                        </Grid>
+                    </Border>
+
+                    <TextBlock Grid.Row="1" Text="{Binding Caption}" TextAlignment="Center" TextWrapping="Wrap"
+                               TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,6,0,0"
+                               FontSize="{Binding Metrics.CaptionFontSize}" />
+                </Grid>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsSeries}" Value="True">
+                    <Setter TargetName="Card" Property="ContextMenu" Value="{StaticResource SeriesContextMenu}" />
+                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsError}" Value="True">
+                    <Setter TargetName="Placeholder" Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                    <Setter TargetName="CoverFrame" Property="Background" Value="{DynamicResource SystemFillColorCriticalBackgroundBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                    <Setter TargetName="Card" Property="BorderThickness" Value="2" />
+                </DataTrigger>
+                <Trigger SourceName="Card" Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Card" Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
+                </Trigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- A row of tiles: rows are what the virtualizing panel realizes -->
+        <DataTemplate x:Key="RowTemplate" DataType="{x:Type local:TileRow}">
+            <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource TileTemplate}" Focusable="False">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+        </DataTemplate>
+
+        <Style x:Key="ToolbarButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Margin" Value="0,0,8,0" />
+        </Style>
+        <Style x:Key="LabelText" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,6,0" />
+        </Style>
+    </Window.Resources>
+
+    <DockPanel>
+        <Menu DockPanel.Dock="Top">
+            <MenuItem Header="_File">
+                <MenuItem Header="Switch Library..." Click="SwitchLibrary_Click" />
+                <MenuItem Header="Preferences..." Click="Preferences_Click" />
+                <MenuItem Header="View Debug Log..." Click="ViewDebugLog_Click" />
+                <Separator />
+                <MenuItem Header="Exit" Click="Exit_Click" />
+            </MenuItem>
+            <MenuItem Header="_Tools">
+                <MenuItem Header="Validate Comic Files..." Click="ValidateComics_Click" />
+                <MenuItem Header="Performance Profile..." Click="PerformanceProfile_Click" />
+                <MenuItem Header="Thumbnail Disk Cache..." Click="ManageDiskCache_Click" />
+            </MenuItem>
+            <MenuItem Header="_Maintenance">
+                <MenuItem Header="Clear Database..." Click="ClearDatabase_Click" />
+                <MenuItem Header="Optimize Database..." Click="OptimizeDatabase_Click" />
+                <MenuItem Header="Clear Cache..." Click="ClearCache_Click" />
+                <MenuItem Header="Rebuild Cache..." Click="RebuildCache_Click" />
+                <MenuItem Header="Update File Hashes..." Click="UpdateFileHashes_Click" />
+            </MenuItem>
+        </Menu>
+
+        <!-- Status bar -->
+        <StatusBar DockPanel.Dock="Bottom">
+            <StatusBarItem>
+                <TextBlock Text="{Binding StatusText}" />
+            </StatusBarItem>
+            <StatusBarItem HorizontalAlignment="Right">
+                <StackPanel Orientation="Horizontal">
+                    <ProgressBar Width="80" Height="4" IsIndeterminate="True" Margin="0,0,12,0"
+                                 Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock x:Name="VersionText" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </StatusBarItem>
+        </StatusBar>
+
+        <!-- Pagination -->
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8">
+            <Button Content="&#xE892;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" AutomationProperties.Name="First page" ToolTip="First page (Home)"
+                    Width="40" Click="FirstPage_Click" IsEnabled="{Binding CanGoBack}" />
+            <Button Content="&#xE76B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" AutomationProperties.Name="Previous page" ToolTip="Previous page (Page Up)"
+                    Width="40" Margin="6,0,0,0" Click="PrevPage_Click" IsEnabled="{Binding CanGoBack}" />
+            <TextBlock Text="{Binding PageInfo}" VerticalAlignment="Center" MinWidth="130" TextAlignment="Center"
+                       Margin="12,0" FontWeight="SemiBold" />
+            <Button Content="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" AutomationProperties.Name="Next page" ToolTip="Next page (Page Down)"
+                    Width="40" Click="NextPage_Click" IsEnabled="{Binding CanGoForward}" />
+            <Button Content="&#xE893;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" AutomationProperties.Name="Last page" ToolTip="Last page (End)"
+                    Width="40" Margin="6,0,0,0" Click="LastPage_Click" IsEnabled="{Binding CanGoForward}" />
+        </StackPanel>
+
+        <!-- Header: title, actions, search, filters -->
+        <StackPanel DockPanel.Dock="Top" Margin="16,12,16,4">
+            <DockPanel>
+                <TextBlock Text="Comic Collection" FontSize="24" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,24,0" />
+                <WrapPanel VerticalAlignment="Center">
+                    <WrapPanel Visibility="{Binding IsNormalMode, Converter={StaticResource BoolToVisibility}}">
+                        <Button Content="Import CBR/CBZ" Style="{StaticResource ToolbarButton}" Click="Import_Click" />
+                        <Button Content="Re-link Files" Style="{StaticResource ToolbarButton}" Click="Relink_Click" />
+                        <Button Content="Organize Files" Style="{StaticResource ToolbarButton}" Click="Organize_Click" />
+                        <Button Content="Create Archive..." Style="{StaticResource ToolbarButton}" Click="CreateArchive_Click" />
+                        <Button Content="Add Comic" Style="{StaticResource ToolbarButton}" Click="AddComic_Click" />
+                        <Button Content="Select Comics" Style="{StaticResource ToolbarButton}" Click="SelectMode_Click" />
+                    </WrapPanel>
+                    <WrapPanel Visibility="{Binding IsSelectionMode, Converter={StaticResource BoolToVisibility}}">
+                        <Button Content="Bulk Edit..." Margin="0,0,8,0" Click="BulkEdit_Click" IsEnabled="{Binding HasSelection}">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}" />
+                            </Button.Style>
+                        </Button>
+                        <Button Content="Cancel" Style="{StaticResource ToolbarButton}" Click="CancelSelection_Click" />
+                        <TextBlock Text="{Binding SelectionCountText}" VerticalAlignment="Center" FontWeight="SemiBold" />
+                    </WrapPanel>
+                </WrapPanel>
+            </DockPanel>
+
+            <WrapPanel Margin="0,12,0,0">
+                <TextBox x:Name="SearchBox" Width="260" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                         KeyDown="SearchBox_KeyDown" ToolTip="Search titles and publishers (Enter)" Margin="0,0,8,0" VerticalAlignment="Center" />
+                <Button Content="Search" Style="{StaticResource ToolbarButton}" Click="Search_Click" />
+                <Button Content="Show All" Style="{StaticResource ToolbarButton}" Click="ShowAll_Click" />
+                <Button Content="{Binding ViewModeButtonText}" Style="{StaticResource ToolbarButton}" Click="ViewMode_Click" />
+                <Button Content="← Back to Series" Style="{StaticResource ToolbarButton}" Click="BackToSeries_Click"
+                        Visibility="{Binding IsBackToSeriesVisible, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding CurrentViewText}" VerticalAlignment="Center" FontWeight="SemiBold" Margin="8,0,0,0" />
+            </WrapPanel>
+
+            <WrapPanel Margin="0,10,0,0">
+                <TextBlock Text="Publisher:" Style="{StaticResource LabelText}" />
+                <ComboBox Width="200" ItemsSource="{Binding Publishers}" SelectedItem="{Binding SelectedPublisher}" Margin="0,0,16,0" />
+                <TextBlock Text="Year:" Style="{StaticResource LabelText}" />
+                <ComboBox Width="130" ItemsSource="{Binding Years}" SelectedItem="{Binding SelectedYear}" Margin="0,0,16,0" />
+                <TextBlock Text="Condition:" Style="{StaticResource LabelText}" />
+                <ComboBox Width="160" ItemsSource="{Binding Conditions}" SelectedItem="{Binding SelectedCondition}" Margin="0,0,16,0" />
+                <Button Content="Apply Filters" Style="{StaticResource ToolbarButton}" Click="ApplyFilters_Click" />
+                <Button Content="Clear Filters" Style="{StaticResource ToolbarButton}" Click="ClearFilters_Click" />
+                <TextBlock x:Name="ZoomLabel" Style="{StaticResource LabelText}" Margin="16,0,6,0" MinWidth="80" />
+                <Slider x:Name="ZoomSlider" Width="220" Minimum="50" Maximum="300" TickFrequency="25" TickPlacement="BottomRight"
+                        SmallChange="5" LargeChange="25" IsSnapToTickEnabled="False" VerticalAlignment="Center"
+                        ValueChanged="ZoomSlider_ValueChanged" />
+            </WrapPanel>
+        </StackPanel>
+
+        <!-- Cover grid -->
+        <Grid Margin="8,4,8,0">
+            <ItemsControl x:Name="TileRows" ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource RowTemplate}"
+                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                          VirtualizingPanel.ScrollUnit="Pixel" ScrollViewer.CanContentScroll="True"
+                          PreviewMouseWheel="TileRows_PreviewMouseWheel" SizeChanged="TileRows_SizeChanged" Focusable="False">
+                <ItemsControl.Template>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <ScrollViewer x:Name="PART_ScrollViewer" Focusable="False" CanContentScroll="True"
+                                      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                            <ItemsPresenter />
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </ItemsControl.Template>
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <VirtualizingStackPanel HorizontalAlignment="Center" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+            <TextBlock Text="{Binding EmptyMessage}" FontStyle="Italic" FontSize="16" Margin="24"
+                       HorizontalAlignment="Center" VerticalAlignment="Top"
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+        </Grid>
+    </DockPanel>
+</Window>

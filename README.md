@@ -80,6 +80,7 @@ A versatile document management system supporting multiple file types with unive
 ### Prerequisites
 - **Windows 10/11**
 - **.NET 8 SDK** - [Download here](https://dotnet.microsoft.com/download/dotnet/8.0)
+- **.NET 10 SDK** for ComicBookCollector (WPF, Fluent theme) - [Download here](https://dotnet.microsoft.com/download/dotnet/10.0)
 - **Visual Studio 2022** (recommended) or any IDE that supports .NET 8
 
 ### Installation
