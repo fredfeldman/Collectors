@@ -55,7 +55,7 @@ namespace ComicBookCollector
             try
             {
                 using var stream = File.OpenRead(comic.FilePath);
-                archive = ArchiveFactory.Open(stream);
+                archive = ArchiveFactory.OpenArchive(stream, new SharpCompress.Readers.ReaderOptions());
             }
             catch (Exception ex)
             {
@@ -69,7 +69,7 @@ namespace ComicBookCollector
             try
             {
                 using var stream = File.OpenRead(comic.FilePath);
-                using var validArchive = ArchiveFactory.Open(stream);
+                using var validArchive = ArchiveFactory.OpenArchive(stream, new SharpCompress.Readers.ReaderOptions());
 
                 var imageEntries = validArchive.Entries
                     .Where(e => !e.IsDirectory && IsImageFile(e.Key ?? string.Empty))

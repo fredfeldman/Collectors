@@ -142,11 +142,11 @@ namespace ComicBookCollector
             DebugLogger.Log($"Loading pages from archive: {archivePath}");
 
             using var stream = File.OpenRead(archivePath);
-            using var archive = ArchiveFactory.Open(stream);
+            using var archive = ArchiveFactory.OpenArchive(stream, new SharpCompress.Readers.ReaderOptions());
 
             var imageEntries = archive.Entries
                 .Where(e => !e.IsDirectory && ImageHelpers.IsImageFile(e.Key ?? string.Empty))
-                .OrderBy(e => e.Key, new NaturalStringComparer())
+                .OrderBy(e => e.Key ?? string.Empty, new NaturalStringComparer())
                 .ToList();
 
             // Keep the pages compressed (roughly the archive's size) instead of fully decoded bitmaps

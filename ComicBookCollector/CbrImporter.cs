@@ -256,7 +256,7 @@ namespace ComicBookCollector
                     DebugLogger.Log($"Importing: {Path.GetFileName(cbrPath)}");
 
                     using var stream = File.OpenRead(cbrPath);
-                    using var archive = ArchiveFactory.Open(stream, new ReaderOptions());
+                    using var archive = ArchiveFactory.OpenArchive(stream, new ReaderOptions());
 
                     // Get all image entries sorted by name
                     var imageEntries = archive.Entries
