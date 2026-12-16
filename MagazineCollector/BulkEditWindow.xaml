@@ -1,0 +1,47 @@
+<Window x:Class="MagazineCollector.BulkEditWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Bulk Edit Magazines" Width="520" SizeToContent="Height"
+        ResizeMode="NoResize" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner">
+    <StackPanel Margin="24">
+        <TextBlock x:Name="lblCount" FontSize="18" FontWeight="SemiBold" />
+        <TextBlock Text="Check the fields you want to update and enter the new values."
+                   Style="{StaticResource CaptionText}" Margin="0,4,0,16" TextWrapping="Wrap" />
+
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <CheckBox Grid.Row="0" x:Name="chkPublisher" Content="Publisher" VerticalAlignment="Center" />
+            <TextBox Grid.Row="0" Grid.Column="1" x:Name="txtPublisher" Margin="0,4"
+                     IsEnabled="{Binding IsChecked, ElementName=chkPublisher}" />
+
+            <CheckBox Grid.Row="1" x:Name="chkCategory" Content="Category" VerticalAlignment="Center" />
+            <TextBox Grid.Row="1" Grid.Column="1" x:Name="txtCategory" Margin="0,4"
+                     IsEnabled="{Binding IsChecked, ElementName=chkCategory}" />
+
+            <CheckBox Grid.Row="2" x:Name="chkCondition" Content="Condition" VerticalAlignment="Center" />
+            <ComboBox Grid.Row="2" Grid.Column="1" x:Name="cmbCondition" Margin="0,4" IsEditable="True"
+                      IsEnabled="{Binding IsChecked, ElementName=chkCondition}" />
+
+            <CheckBox Grid.Row="3" x:Name="chkEditor" Content="Editor" VerticalAlignment="Center" />
+            <TextBox Grid.Row="3" Grid.Column="1" x:Name="txtEditor" Margin="0,4"
+                     IsEnabled="{Binding IsChecked, ElementName=chkEditor}" />
+        </Grid>
+
+        <StackPanel Style="{StaticResource DialogButtonBar}">
+            <Button Content="Apply changes" IsDefault="True" Style="{DynamicResource AccentButtonStyle}"
+                    MinWidth="120" Margin="8,0,0,0" Click="Apply_Click" />
+            <Button Content="Cancel" IsCancel="True" Style="{StaticResource DialogButton}" />
+        </StackPanel>
+    </StackPanel>
+</Window>

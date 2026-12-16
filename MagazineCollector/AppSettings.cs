@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Windows;
 
 namespace MagazineCollector
 {
@@ -48,7 +49,7 @@ namespace MagazineCollector
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Failed to save settings: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"Failed to save settings: {ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
     }
